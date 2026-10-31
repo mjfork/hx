@@ -1,20 +1,29 @@
-"""`hx --version`: the package version and the commit of the checkout this hx came from. Imports nothing else from
-hx, so it answers with no config, no trk store, no herdr and no watcher."""
+"""`hx --version`: the package version and the commit of the checkout this hx came from, and how this box's
+Claude Code takes hx (hx.plugin, which reads only Claude Code's own files). Imports nothing else from hx, so it
+answers with no config, no trk store, no herdr and no watcher."""
 
 import subprocess
 from importlib.metadata import PackageNotFoundError, version as dist_version
 from pathlib import Path
+
+from hx import plugin
 
 SOURCE = Path(__file__).resolve().parent   # <checkout>/src/hx when hx runs from one; site-packages/hx when installed
 
 
 def report() -> dict:
     """What `hx --version --json` prints. `commit` is the full sha of the checkout the install came from, or None
-    when hx was built outside one; `dirty` says that checkout had uncommitted changes."""
+    when hx was built outside one; `dirty` says that checkout had uncommitted changes. `claude` is read now, not
+    at install: whether the hx@hx plugin is installed and enabled, the commit Claude Code's copy of it was made
+    from (one that differs from `commit` means install.sh has not run since), whether a hold-notice hook tells each session
+    of a hold at its next prompt (from the plugin or settings.json), and the hx-work skill's name here."""
     commit, dirty = baked()
     if commit is None:
         commit, dirty = checkout_head(SOURCE)
-    return {"schema": 1, "name": "hx", "version": package_version(), "commit": commit, "dirty": dirty}
+    claude = {"plugin": plugin.installed(), "plugin_commit": plugin.commit(), "hold_notice": plugin.hold_notice(),
+              "skill": plugin.skill()}
+    return {"schema": 1, "name": "hx", "version": package_version(), "commit": commit, "dirty": dirty,
+            "claude": claude}
 
 
 def text(reply: dict) -> str:

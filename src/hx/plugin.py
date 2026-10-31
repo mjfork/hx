@@ -34,6 +34,13 @@ def installed() -> bool:
     return (_json(d / "settings.json").get("enabledPlugins") or {}).get(ID) is not False
 
 
+def commit() -> str | None:
+    """The commit Claude Code made its copy of hx@hx from, when it is installed."""
+    rows = _json(claude_dir() / "plugins/installed_plugins.json").get("plugins", {}).get(ID)
+    sha = rows[0].get("gitCommitSha") if isinstance(rows, list) and rows and isinstance(rows[0], dict) else None
+    return sha if isinstance(sha, str) and sha else None
+
+
 def _off(name: str) -> bool:
     try:
         return name in hooks_off().read_text().split()

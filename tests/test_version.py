@@ -31,6 +31,7 @@ def test_version_names_the_checkout_hx_runs_from(capsys):
     assert json.loads(capsys.readouterr().out) == {
         "schema": 1, "name": "hx", "version": "0.1.0", "commit": git(REPO, "rev-parse", "HEAD"),
         "dirty": bool(git(REPO, "status", "--porcelain")),
+        "claude": {"plugin": False, "plugin_commit": None, "hold_notice": False, "skill": "/hx-work"},
     }
 
 
@@ -124,4 +125,23 @@ def test_a_non_editable_install_reports_the_sha_it_was_built_from(committed, tmp
 
     assert run.returncode == 0, run.stdout + run.stderr
     assert json.loads(run.stdout) == {"schema": 1, "name": "hx", "version": "0.1.0",
-                                      "commit": git(committed, "rev-parse", "HEAD"), "dirty": False}
+                                      "commit": git(committed, "rev-parse", "HEAD"), "dirty": False,
+                                      "claude": {"plugin": False, "plugin_commit": None, "hold_notice": False, "skill": "/hx-work"}}
+
+
+def test_version_says_how_claude_code_takes_hx(capsys, claude_settings):
+    """What gatehouse --verify reads: read live, so a plugin disabled after the install shows."""
+    d = claude_settings.parent
+    (d / "plugins").mkdir()
+    (d / "plugins/installed_plugins.json").write_text(json.dumps({"plugins": {"hx@hx": [
+        {"scope": "user", "gitCommitSha": "1543debcf4bf1a9137f7dc9f751073424412fa8a"}]}}))
+    main(["--version", "--json"])
+    assert json.loads(capsys.readouterr().out)["claude"] == {
+        "plugin": True, "plugin_commit": "1543debcf4bf1a9137f7dc9f751073424412fa8a", "hold_notice": True,
+        "skill": "/hx:hx-work"}
+    claude_settings.write_text(json.dumps({"enabledPlugins": {"hx@hx": False}, "hooks": {"UserPromptSubmit": [
+        {"hooks": [{"type": "command", "command": "/opt/hx/claude/hooks/hold-notice.sh"}]}]}}))
+    main(["--version", "--json"])
+    assert json.loads(capsys.readouterr().out)["claude"] == {
+        "plugin": False, "plugin_commit": "1543debcf4bf1a9137f7dc9f751073424412fa8a", "hold_notice": True,
+        "skill": "/hx-work"}
