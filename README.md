@@ -29,6 +29,13 @@ herdr holds the Claude Code sessions. hx is a small background watcher in betwee
 - **No polling and no tokens.** The watcher wakes on trk's change feed and herdr's state. Routine
   operation runs no model.
 
+The routing, the gates and the asks exist to get agents to do the right thing. That means finishing
+the work without cutting corners, having it checked by someone who did not build it, never gaming a
+gate, and spending no more than that takes. Every part of hx is held to that test, and so is every
+change to it. A step that adds work without making the result more right is ceremony, and is cut. A
+shortcut that lets unverified or gamed work through is a hole, and is closed even when closing it
+costs effort.
+
 ## Contents
 
 - [Requirements](#requirements)

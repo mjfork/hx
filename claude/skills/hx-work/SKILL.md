@@ -9,6 +9,15 @@ You are the **solo session** for one trk root, a self-contained work item (`hx s
 
 Load the `trk` skill first. Its rules bind every call: `--json` reads, the stage gates, evidence, asks and handoffs. You write `--as worker --session "$TRK_SESSION"`.
 
+## What the gates are for
+
+The gates, the evidence and the asks exist so that the work comes out right: finished, with no corners cut, checked by someone who did not build it, and done at no more cost than that takes. Hold every step below to that test.
+
+- Satisfy a gate by doing what it stands for. Evidence that a gate accepts but that does not show the work is right (a test run that skips the criterion, a `--judgment` that restates the plan, a self-review) is gaming it, even when trk lets it through.
+- If a step would add work here without making the result more right, do the least that meets the gate, and say in your handoff which step it was, so that someone can cut it.
+- If you find a way to get unverified work past a gate, do not take it. Open an `engineering` ask naming the hole.
+- Spend tokens on the work, not on narrating it: short asks, short handoffs, no restated context.
+
 ## 1. Claim
 
 ```bash
