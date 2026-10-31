@@ -619,7 +619,8 @@ def hook_commands(home):
     return {h["command"] for entries in hooks.values() for e in entries for h in e["hooks"]}
 
 
-ALL_HOOKS = {f"{REPO.resolve()}/claude/hooks/mem-gate.sh", f"{REPO.resolve()}/claude/hooks/checkout-freshness.sh"}
+H = f"{REPO.resolve()}/claude/hooks"
+ALL_HOOKS = {f"{H}/mem-gate.sh", f"{H}/checkout-freshness.sh", f"{H}/hold-notice.sh"}
 
 
 def test_on_linux_every_extra_is_on_by_default(box):
@@ -634,14 +635,23 @@ def test_off_linux_the_proc_readers_are_skipped_unless_named(box):
     box()
     assert (box.home / ".local/bin/claude-worker").is_symlink()
     assert not (box.home / ".local/bin/launch-guard.sh").exists()
-    assert hook_commands(box.home) == {f"{REPO.resolve()}/claude/hooks/checkout-freshness.sh"}
+    assert hook_commands(box.home) == {f"{H}/checkout-freshness.sh", f"{H}/hold-notice.sh"}
     box("--launch-guard", "--mem-gate")
     assert (box.home / ".local/bin/launch-guard.sh").is_symlink() and hook_commands(box.home) == ALL_HOOKS
 
 
 def test_each_extra_can_be_skipped(box):
-    box("--no-launch-guard", "--no-claude-worker", "--no-mem-gate", "--no-freshness-hook")
+    box("--no-launch-guard", "--no-claude-worker", "--no-mem-gate", "--no-freshness-hook", "--no-hold-notice")
     assert not list((box.home / ".local/bin").glob("*-*")) and not hook_commands(box.home)
+
+
+def test_the_hold_notice_runs_at_session_start_and_at_each_prompt(box):
+    box()
+    hooks = json.loads((box.home / ".claude/settings.json").read_text())["hooks"]
+    for event in ("SessionStart", "UserPromptSubmit"):
+        assert f"{H}/hold-notice.sh" in {h["command"] for e in hooks[event] for h in e["hooks"]}
+    box("--uninstall")
+    assert not hook_commands(box.home)
 
 
 def test_someone_elses_worker_is_left_alone_unless_named_or_forced(box):
@@ -664,9 +674,9 @@ def test_a_hook_the_box_already_runs_from_elsewhere_is_not_added_twice(box):
     s.write_text(json.dumps(mine))
     out = box()
     assert "already runs a mem-gate.sh from elsewhere" in out.stdout
-    assert hook_commands(box.home) == {"/x/hooks/mem-gate.sh", f"{REPO.resolve()}/claude/hooks/checkout-freshness.sh"}
+    assert hook_commands(box.home) == {"/x/hooks/mem-gate.sh", f"{H}/checkout-freshness.sh", f"{H}/hold-notice.sh"}
     box()   # hx's own entry is not "elsewhere": a second run keeps it, once
-    assert hook_commands(box.home) == {"/x/hooks/mem-gate.sh", f"{REPO.resolve()}/claude/hooks/checkout-freshness.sh"}
+    assert hook_commands(box.home) == {"/x/hooks/mem-gate.sh", f"{H}/checkout-freshness.sh", f"{H}/hold-notice.sh"}
 
 
 def test_a_copy_an_earlier_release_installed_is_replaced(box):
@@ -683,8 +693,7 @@ def test_extras_install_and_uninstall(box):
     out = box("--launch-guard", "--mem-gate", "--freshness-hook")
     guard = box.home / ".local/bin/launch-guard.sh"
     assert guard.is_symlink() and guard.resolve() == (REPO / "scripts/launch-guard.sh").resolve()
-    assert hook_commands(box.home) == {f"{REPO.resolve()}/claude/hooks/mem-gate.sh",
-                                       f"{REPO.resolve()}/claude/hooks/checkout-freshness.sh"}
+    assert hook_commands(box.home) == ALL_HOOKS
     assert "Restart Claude Code sessions so they load the new hooks" in out.stdout
     again = box("--launch-guard", "--mem-gate", "--freshness-hook")
     assert "already installed (linked" in again.stdout and "already up to date" in again.stdout

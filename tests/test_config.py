@@ -48,3 +48,15 @@ def test_config_path_follows_xdg(monkeypatch, tmp_path):
     assert config_path() == tmp_path / "hx/config.toml"
     monkeypatch.setenv("HX_CONFIG", str(tmp_path / "x.toml"))
     assert config_path() == tmp_path / "x.toml"
+
+
+def test_hold_tell_defaults_to_auto_and_takes_only_its_three_values(tmp_path):
+    import pytest
+    assert load_config(tmp_path / "none.toml").hold_tell == "auto"
+    p = tmp_path / "c.toml"
+    for v in ("auto", "prompt", "wake"):
+        p.write_text(f'[hold]\ntell = "{v}"\n')
+        assert load_config(p).hold_tell == v
+    p.write_text('[hold]\ntell = "shout"\n')
+    with pytest.raises(ValueError, match="tell must be auto, prompt or wake"):
+        load_config(p)

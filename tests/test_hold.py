@@ -492,3 +492,82 @@ def test_the_checked_forms_exit_4_and_change_nothing(capsys):
 def test_if_free_and_replace_cannot_be_combined():
     with pytest.raises(SystemExit):
         main(["hold", "--reason", "x", "--if-free", "--replace", "ab12cd34"])
+
+
+# --- how a session hears it: the hook at its next prompt, or a wake where no hook tells it ---
+
+def notice_hook(settings):
+    settings.write_text(json.dumps({"hooks": {"UserPromptSubmit": [
+        {"matcher": "", "hooks": [{"type": "command", "command": "/opt/hx/claude/hooks/hold-notice.sh"}]}]}}))
+
+
+def run_with(trk_home, tmp_path, herdr, tell, now=NOW):
+    from pathlib import Path
+    from hx.config import load_config
+    cfg = replace(load_config(Path("/nonexistent")), hold_tell=tell)
+    return reconcile(Trk(home=str(trk_home)), herdr, tmp_path / "state.json",
+                     tmp_path / "inbox.log", tmp_path / "q", HUMANS, cfg=cfg, now=now)
+
+
+def test_where_the_hook_tells_sessions_no_idle_pane_is_woken(trk_home, tmp_path, claude_settings):
+    notice_hook(claude_settings)
+    write(tmp_path / "hold.json", reason="swap 95%")
+    herdr = FakeHerdr([A, B])
+    run(trk_home, tmp_path, herdr)                                       # auto, the default
+    assert herdr.wakes == [] and "HOLD  ab12cd34" in inbox(tmp_path)     # still logged
+    (tmp_path / "hold.json").unlink()
+    run(trk_home, tmp_path, herdr)
+    assert herdr.wakes == []                                             # and no RESUME typed either
+
+
+def test_auto_wakes_where_no_hook_would_tell_them(trk_home, tmp_path, claude_settings):
+    claude_settings.write_text(json.dumps({"hooks": {"SessionStart": [
+        {"hooks": [{"type": "command", "command": "/x/checkout-freshness.sh"}]}]}}))
+    write(tmp_path / "hold.json")
+    herdr = FakeHerdr([A])
+    run(trk_home, tmp_path, herdr)
+    assert [p for p, _ in herdr.wakes] == ["w1:p1"]
+
+
+@pytest.mark.parametrize("tell, woken", [("prompt", []), ("wake", ["w1:p1"])])
+def test_tell_names_the_way_whatever_is_installed(trk_home, tmp_path, claude_settings, tell, woken):
+    if tell == "wake":
+        notice_hook(claude_settings)
+    write(tmp_path / "hold.json")
+    herdr = FakeHerdr([A])
+    run_with(trk_home, tmp_path, herdr, tell)
+    assert [p for p, _ in herdr.wakes] == woken
+
+
+def test_unreadable_settings_count_as_no_hook(claude_settings):
+    claude_settings.write_text("{oops")
+    assert not hold.notice_installed()
+    claude_settings.write_text('{"hooks": {"UserPromptSubmit": "x"}}')
+    assert not hold.notice_installed()
+
+
+def prompt_hook(tmp_path, session="s-1"):
+    import os
+    import subprocess
+    from pathlib import Path
+    script = Path(__file__).parent.parent / "claude/hooks/hold-notice.sh"
+    return subprocess.run(["bash", str(script)], capture_output=True, text=True, timeout=15,
+                          input=json.dumps({"session_id": session, "hook_event_name": "UserPromptSubmit"}),
+                          env={**os.environ, "HX_STATE_DIR": str(tmp_path)}).stdout
+
+
+def test_the_prompt_hook_says_hold_each_prompt_then_resume_once(tmp_path):
+    assert prompt_hook(tmp_path) == ""                                   # no hold: silent
+    write(tmp_path / "hold.json", reason="swap 95%")
+    assert prompt_hook(tmp_path).startswith("HOLD (hx ab12cd34)")
+    assert prompt_hook(tmp_path).startswith("HOLD (hx ab12cd34)")        # every prompt while it lasts
+    (tmp_path / "hold.json").unlink()
+    assert prompt_hook(tmp_path).startswith("RESUME (hx ab12cd34)")
+    assert prompt_hook(tmp_path) == ""                                   # once
+    assert prompt_hook(tmp_path, "s-2") == ""                            # never to a session that heard no hold
+
+
+def test_a_session_id_that_is_not_a_plain_name_keeps_no_record(tmp_path):
+    write(tmp_path / "hold.json")
+    assert prompt_hook(tmp_path, "../escape").startswith("HOLD")
+    assert not (tmp_path.parent / "escape").exists() and not list((tmp_path / "hold-told").glob("*"))

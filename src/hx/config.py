@@ -19,6 +19,8 @@ class Config:
     close_delay_s: int = 600
     trk_contract: str | None = None
     finish: str = "act"          # [worktrees] finish: act, report or off (finish.py)
+    hold_tell: str = "auto"      # [hold] tell: prompt (the hold-notice hook), wake (hx types it into idle
+                                 # panes), or auto: prompt where that hook is installed, else wake
 
 
 def moved(new: Path, old: Path) -> Path:
@@ -60,10 +62,17 @@ def load_config(path: Path) -> Config:
                   commands={**_default_commands(), **raw.get("commands", {})},
                   close_delay_s=int(raw.get("spaces", {}).get("close_delay_s", 600)),
                   trk_contract=os.path.expanduser(contract) if contract else None,
-                  finish=_finish_mode(raw.get("worktrees", {}).get("finish", "act")))
+                  finish=_finish_mode(raw.get("worktrees", {}).get("finish", "act")),
+                  hold_tell=_hold_tell(raw.get("hold", {}).get("tell", "auto")))
 
 
 def _finish_mode(v) -> str:
     if v not in ("act", "report", "off"):
         raise ValueError(f"[worktrees] finish must be act, report or off, not {v!r}")
+    return v
+
+
+def _hold_tell(v) -> str:
+    if v not in ("auto", "prompt", "wake"):
+        raise ValueError(f"[hold] tell must be auto, prompt or wake, not {v!r}")
     return v

@@ -7,6 +7,15 @@ from pathlib import Path
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def claude_settings(tmp_path_factory, monkeypatch):
+    """hx reads this box's Claude Code settings to learn whether the hold-notice hook is in: a test reads
+    one of its own, never the live one (absent until the test writes it)."""
+    f = tmp_path_factory.mktemp("claude-config") / "settings.json"
+    monkeypatch.setattr("hx.hold.claude_settings", lambda: f)
+    return f
+
+
 @pytest.fixture
 def trk_home(tmp_path, monkeypatch):
     """A throwaway trk store: never the live one."""

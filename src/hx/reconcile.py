@@ -195,7 +195,9 @@ def _reconcile(trk, herdr, state_path, inbox, queue_dir, humans, dry_run, cfg, n
     hold_path = state_path.with_name("hold.json")
     if not dry_run:
         hold.expire(hold_path, now)
-    hold_wakes, hold_lines = hold.wakes(hold.read(hold_path, now), state, panes, hold_path, now)
+    # auto: where no hook tells a session at its next prompt, the watcher still has to type it in
+    tell = cfg.hold_tell if cfg.hold_tell != "auto" else ("prompt" if hold.notice_installed() else "wake")
+    hold_wakes, hold_lines = hold.wakes(hold.read(hold_path, now), state, panes, hold_path, now, tell)
     modes = sidebar.mode_dir()
     done.observe(state, panes, claims, _root(parent), now)
     actions = hold_wakes + done.wakes(state, panes) + route(open_asks, closed, claims, _ancestors(show, open_asks),

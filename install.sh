@@ -3,6 +3,7 @@
 #
 #   ./install.sh [--dry-run] [--no-editable] [--no-service] [--no-sidebar] [--force] [--me NAME]
 #                [--no-launch-guard] [--no-claude-worker] [--no-mem-gate] [--no-freshness-hook]
+#                [--no-hold-notice]
 #   ./install.sh --uninstall [--dry-run]
 #   ./install.sh make-bundle [FILE]
 #
@@ -21,7 +22,7 @@ DRY=0 UNINSTALL=0 EDITABLE=1 FORCE=0 SERVICE=1 SIDEBAR=1 ME=${USER:-$(id -un)} M
 # The extras are on by default; the launch guard and the memory gate read /proc, so only on Linux.
 # ASKED: the ones named on the command line, which refuse a differing script instead of skipping it.
 LINUX=0; [[ $(uname -s) == Linux ]] && LINUX=1
-LAUNCH_GUARD=$LINUX CLAUDE_WORKER=1 MEM_GATE=$LINUX FRESHNESS=1 ASKED=:
+LAUNCH_GUARD=$LINUX CLAUDE_WORKER=1 MEM_GATE=$LINUX FRESHNESS=1 HOLD_NOTICE=1 ASKED=:
 
 usage() {
   cat <<'EOF'
@@ -30,8 +31,8 @@ Usage: install.sh [options]
 
 Installs hx from this checkout: the `hx` command (with uv), the hx-work Claude Code skill, a
 starter config if none exists, the needs-you list in herdr's Agents panel, and the watcher as a
-systemd user service. It also installs four extras that keep many sessions cheap and safe: a
-worker wrapper, a launch guard and two Claude Code hooks. Each has a --no-* option to skip it.
+systemd user service. It also installs five extras that keep many sessions cheap and safe: a
+worker wrapper, a launch guard and three Claude Code hooks. Each has a --no-* option to skip it.
 
 Options:
   --dry-run       print what would happen and change nothing
@@ -56,7 +57,12 @@ Options:
   --no-freshness-hook
                   skip the checkout-freshness hook in ~/.claude/settings.json: a session whose
                   checkout is behind its base branch is told so when it starts
-  --launch-guard, --claude-worker, --mem-gate, --freshness-hook
+  --no-hold-notice
+                  skip the hold-notice hook in ~/.claude/settings.json: a session hears a
+                  machine-wide hold (hx hold) when it starts and at each prompt, so the watcher
+                  never wakes an idle session to say it. Without it, the watcher types HOLD and
+                  RESUME into each idle Claude pane, and each one re-sends its whole context
+  --launch-guard, --claude-worker, --mem-gate, --freshness-hook, --hold-notice
                   install that extra even where it is skipped by default, and refuse (without
                   --force) to replace a differing copy instead of leaving it alone
   -h, --help      show this help
@@ -90,10 +96,12 @@ while (($#)); do
     --claude-worker) CLAUDE_WORKER=1 ASKED+=claude-worker: ;;
     --mem-gate) MEM_GATE=1 ;;
     --freshness-hook) FRESHNESS=1 ;;
+    --hold-notice) HOLD_NOTICE=1 ;;
     --no-launch-guard) LAUNCH_GUARD=0 ;;
     --no-claude-worker) CLAUDE_WORKER=0 ;;
     --no-mem-gate) MEM_GATE=0 ;;
     --no-freshness-hook) FRESHNESS=0 ;;
+    --no-hold-notice) HOLD_NOTICE=0 ;;
     --me) shift; [[ $# -gt 0 ]] || die "--me needs a name"; ME=$1 ;;
     make-bundle) MODE=bundle; if [[ ${2:-} != "" && ${2:-} != -* ]]; then BUNDLE=$2; shift; fi ;;
     -h | --help) usage; exit 0 ;;
@@ -300,6 +308,8 @@ BINS=()
 
 MEM_HOOK=(--hook PreToolUse Bash "$REPO/claude/hooks/mem-gate.sh")
 FRESH_HOOK=(--hook SessionStart "" "$REPO/claude/hooks/checkout-freshness.sh")
+HOLD_HOOK=(--hook SessionStart "" "$REPO/claude/hooks/hold-notice.sh"
+           --hook UserPromptSubmit "" "$REPO/claude/hooks/hold-notice.sh")
 
 settings_cmd() { # add|remove, then --hook EVENT MATCHER COMMAND triples
   local flags=()
@@ -311,6 +321,7 @@ settings_cmd() { # add|remove, then --hook EVENT MATCHER COMMAND triples
 wanted_hooks() { # the --hook triples the options asked for, one word per line
   ((MEM_GATE)) && printf '%s\n' ${MEM_HOOK[@]+"${MEM_HOOK[@]}"}
   ((FRESHNESS)) && printf '%s\n' ${FRESH_HOOK[@]+"${FRESH_HOOK[@]}"}
+  ((HOLD_NOTICE)) && printf '%s\n' ${HOLD_HOOK[@]+"${HOLD_HOOK[@]}"}
   return 0
 }
 
@@ -336,6 +347,9 @@ skip_other_hooks() { # a box that runs its own copy of a hook keeps it: never tw
   if ((FRESHNESS)) && other_hook checkout-freshness.sh; then
     warn "freshness hook: settings.json already runs a checkout-freshness.sh from elsewhere; leaving it alone"; FRESHNESS=0
   fi
+  if ((HOLD_NOTICE)) && other_hook hold-notice.sh; then
+    warn "hold notice: settings.json already runs a hold-notice.sh from elsewhere; leaving it alone"; HOLD_NOTICE=0
+  fi
   return 0
 }
 
@@ -359,7 +373,7 @@ install_hooks() {
 uninstall_hooks() { # removes only hx's own entries, whichever options installed them
   [[ -e $SETTINGS ]] || return 0
   say "== Claude Code hooks"
-  settings_cmd remove ${MEM_HOOK[@]+"${MEM_HOOK[@]}"} ${FRESH_HOOK[@]+"${FRESH_HOOK[@]}"} ||
+  settings_cmd remove ${MEM_HOOK[@]+"${MEM_HOOK[@]}"} ${FRESH_HOOK[@]+"${FRESH_HOOK[@]}"} ${HOLD_HOOK[@]+"${HOLD_HOOK[@]}"} ||
     warn "$SETTINGS could not be read, so hx's hooks are still in it; remove them by hand"
 }
 
@@ -718,7 +732,7 @@ EOF
   local n=7
   ((LAUNCH_GUARD)) && { say "$n. Tune the launch guard's limits with the DISPATCH_* variables in the header of scripts/$GUARD."; n=$((n + 1)); }
   ((CLAUDE_WORKER)) && { say "$n. Solo sessions now run under claude-worker (CLAUDE_WORKER_WINDOW changes its 250k window); start coordinators, drivers and SMEs with claude-sme (500k, CLAUDE_SME_WINDOW)."; n=$((n + 1)); }
-  ((MEM_GATE || FRESHNESS)) && say "$n. Restart Claude Code sessions so they load the new hooks."
+  ((MEM_GATE || FRESHNESS || HOLD_NOTICE)) && say "$n. Restart Claude Code sessions so they load the new hooks."
   return 0
 }
 

@@ -157,11 +157,15 @@ hook `settings.json` already runs from elsewhere (its own `mem-gate.sh`, say) is
 - The freshness hook adds `claude/hooks/checkout-freshness.sh` as a SessionStart hook. A session
   whose checkout is behind its base branch (`BASE_BRANCH`, else the remote's default branch) is told
   how far behind, before it builds or tests anything.
+- The hold notice adds `claude/hooks/hold-notice.sh` as a SessionStart and a UserPromptSubmit hook.
+  While the machine is held (`hx hold`), each session hears the hold when it starts and with each
+  prompt it gets, and RESUME once at its first prompt after the hold ends. So the watcher never wakes
+  an idle session to tell it: a typed-in line is a turn that re-sends the session's whole context,
+  and a swap hold comes when the box can least afford one per session. See [Holds](#holds).
 
 The hooks run from this checkout, even with `--no-editable`. The installer backs up
 `settings.json` to `settings.json.hx-bak-<time>` before changing it and prints the diff; it never
-touches other hooks. `claude/hooks/hold-notice.sh` is not installed: add it to your Claude settings
-yourself to tell sessions that start during a hold.
+touches other hooks.
 
 | Option | Effect |
 |---|---|
@@ -175,6 +179,7 @@ yourself to tell sessions that start during a hold.
 | `--no-launch-guard` | skip `launch-guard.sh`, which makes `hx start` wait while the box is busy |
 | `--no-mem-gate` | skip the memory-gate hook for heavy test and build commands |
 | `--no-freshness-hook` | skip the hook that tells a session its checkout is stale |
+| `--no-hold-notice` | skip the hook that tells each session of a hold at its next prompt; the watcher then types HOLD and RESUME into idle panes instead |
 | `--launch-guard` etc. | install that extra even off Linux, and refuse to replace someone else's copy |
 | `--uninstall` | remove what the installer added (see [Uninstall](#uninstall)) |
 
@@ -266,6 +271,12 @@ close_delay_s = 600
 [worktrees]
 finish = "act"
 
+# How a session hears a hold: "prompt" (the hold-notice hook tells it at its next prompt),
+# "wake" (the watcher types it into each idle pane), or "auto" (the default): prompt where
+# ~/.claude/settings.json runs hold-notice.sh at each prompt, else wake.
+[hold]
+tell = "auto"
+
 # trk's JSON contract, which hx checks every reply against. Default: the copy shipped in hx.
 [trk]
 contract = "~/src/trk/contract"
@@ -310,8 +321,8 @@ The installer says whether it found the file. It never writes or changes it.
 | `hx watch` | the watcher loop; the systemd service runs it. `--interval` (1 s) and `--tick` (30 s) set how often it checks the feed and how often it runs a pass anyway |
 | `hx reconcile [--dry-run]` | one pass now. With `--dry-run`, print the actions and take none |
 | `hx start <tr-id> [--dry-run] [--model M] [--effort E] [--reason TEXT]` | open a Space for a self-contained work item and start its solo session. `--effort` is one of low, medium (default), high, xhigh, max |
-| `hx hold --reason TEXT [--until 2h\|ISO-time] [--by WHO] [--if-free \| --replace ID]` | hold the whole machine: launchers (`hx start` among them) refuse to start sessions, and each live agent is told once. For a script that holds on its own: `--if-free` holds only when no hold is live (an expired one counts as free, an unreadable file does not), `--replace ID` only when the file holds that id; either exits 4 and changes nothing otherwise. Each check and write is one step under hx's lock: never hold `hold.json.lock` yourself around separate hx calls |
-| `hx resume [--id ID]` | end the hold; the agents that heard it are told once. `--id` ends it only if it is that hold (exit 4 otherwise), so a script ends only its own |
+| `hx hold --reason TEXT [--until 2h\|ISO-time] [--by WHO] [--if-free \| --replace ID]` | hold the whole machine: launchers (`hx start` among them) refuse to start sessions, and each session hears it at its next prompt ([Holds](#holds)). For a script that holds on its own: `--if-free` holds only when no hold is live (an expired one counts as free, an unreadable file does not), `--replace ID` only when the file holds that id; either exits 4 and changes nothing otherwise. Each check and write is one step under hx's lock: never hold `hold.json.lock` yourself around separate hx calls |
+| `hx resume [--id ID]` | end the hold; each session that heard it hears RESUME once. `--id` ends it only if it is that hold (exit 4 otherwise), so a script ends only its own |
 | `hx send --pane P [--pane P2 ...] [--wait 45] TEXT` | type one line into panes by the watcher's rule: each pane gets it once its input box has been empty for 30 s; a draft, a box hx cannot see, or no quiet window within `--wait` is refused. Exit 1 if any pane was refused |
 | `hx held [--json]` | exit 0 if held, 1 if not, 2 if the hold file cannot be read (which counts as held) |
 | `hx sidebar setup [--dry-run] [--config PATH]` | point herdr's config.toml at the needs-you sidebar (below): the Agents rows, `sidebar_width = 34` and the tab bar. It backs the file up first and changes only those three keys; `--dry-run` prints the change. `install.sh` runs it, so this is for a rerun or a second config |
@@ -327,11 +338,17 @@ file exists and `until` is null or later than now. A file that cannot be read co
 so does one missing a key, whose `until` names no zone (`Z` or `+hh:mm`), that is not a regular
 file, or that is over 64 KiB. Open it without blocking (`O_NONBLOCK`) and check it is a regular file
 on that same descriptor, so a FIFO put in its place never makes a reader wait.
-`hx hold` replaces the file in one step, so a reader never sees half of it. The watcher tells each
-live Claude session once (through the same draft guard as every wake), tells every session it saw
-during the hold once when the hold ends (a session away then hears it if back within an hour), removes a file whose `until` has passed, and writes HOLD and RESUMED lines to the
-inbox. A session that starts during a hold hears it from `claude/hooks/hold-notice.sh`, a Claude Code
-SessionStart hook that reads the file by the same rules; add it to your Claude settings to use it.
+`hx hold` replaces the file in one step, so a reader never sees half of it. The watcher removes a
+file whose `until` has passed and writes HOLD and RESUMED lines to the inbox.
+
+<a id="holds"></a>Sessions hear a hold from `claude/hooks/hold-notice.sh`, which the installer adds
+as a SessionStart and a UserPromptSubmit hook. It reads the file by the same rules, prints the hold
+with each prompt while it lasts, and prints RESUME once at a session's first prompt after it ends
+(it keeps which hold each session heard in `hold-told/` beside `hold.json`). An idle session costs
+nothing during a hold and hears it when it next acts. Where no such hook is installed
+(`--no-hold-notice`, or `[hold] tell = "wake"`), the watcher instead types the hold into each live
+idle Claude session once (through the same draft guard as every wake), and RESUME into every
+session it told when the hold ends (a session away then hears it if back within an hour).
 
 **The needs-you sidebar.** herdr's Agents panel lists only the panes with a needs-you item, most
 urgent first, under the heading "needs you". Each row shows the trk ask, the pane's prompt-cache
