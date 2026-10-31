@@ -811,10 +811,17 @@ elif cmd == ["marketplace", "remove", "hx"]:
     st["markets"] = [m for m in st["markets"] if m["name"] != "hx"]
 elif cmd == ["list"]:
     print(json.dumps(st["plugins"])); sys.exit(0)
-elif cmd == ["install", "hx@hx"]:
+elif cmd == ["install", "hx@hx"]:                      # the copy is made from the marketplace's HEAD
+    import subprocess
+    sha = subprocess.run(["git", "-C", st["markets"][0]["path"], "rev-parse", "HEAD"], capture_output=True,
+                         text=True).stdout.strip()
     st["plugins"].append({"id": "hx@hx", "enabled": True})
+    reg = home / ".claude/plugins/installed_plugins.json"
+    reg.parent.mkdir(parents=True, exist_ok=True)
+    reg.write_text(json.dumps({"version": 2, "plugins": {"hx@hx": [{"scope": "user", "gitCommitSha": sha}]}}))
 elif cmd == ["uninstall", "hx@hx"]:
     st["plugins"] = [p for p in st["plugins"] if p["id"] != "hx@hx"]
+    (home / ".claude/plugins/installed_plugins.json").unlink(missing_ok=True)
 f.write_text(json.dumps(st))
 '''
 
@@ -837,6 +844,22 @@ def test_the_plugin_carries_the_skill_and_the_hooks(plugin_box):
     again = plugin_box()
     assert "hx@hx: installed" in again.stdout
     assert plugin_box.calls().count("marketplace add") == 1 and plugin_box.calls().count("plugin install") == 1
+
+
+def test_a_copy_from_another_commit_is_installed_again(plugin_box):
+    """Claude Code's copy of the plugin is made at install, and `claude plugin update` keeps it while the
+    version number stands: a rerun after a pull installs it again, so the copy is this commit."""
+    plugin_box()
+    reg = plugin_box.home / ".claude/plugins/installed_plugins.json"
+    head = json.loads(reg.read_text())["plugins"]["hx@hx"][0]["gitCommitSha"]
+    assert len(head) == 40
+    assert "installed from this checkout's commit" in plugin_box().stdout
+    reg.write_text(json.dumps({"plugins": {"hx@hx": [{"gitCommitSha": "0" * 40}]}}))   # made before a pull
+    out = plugin_box()
+    assert f"installed from {'0' * 40}, not this checkout's {head}: installing it again" in out.stdout
+    assert json.loads(reg.read_text())["plugins"]["hx@hx"][0]["gitCommitSha"] == head
+    assert plugin_box.calls().count("claude plugin uninstall hx@hx") == 1
+    assert plugin_box.state()["plugins"] == [{"id": "hx@hx", "enabled": True}]
 
 
 def test_a_hook_a_box_skips_is_listed_for_the_plugin_to_skip(plugin_box):

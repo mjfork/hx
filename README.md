@@ -112,8 +112,9 @@ The installer:
    upgrades hx.
 3. Installs the hx Claude Code plugin, `hx@hx`: the hx-work skill and hx's hooks (below). This
    checkout is its marketplace (`.claude-plugin/marketplace.json`, the plugin in `claude/`), added with
-   `claude plugin marketplace add`, and Claude Code loads the plugin from the checkout itself, so a
-   `git pull` reaches each new session. The skill is then `/hx:hx-work`. Earlier installs' entries in
+   `claude plugin marketplace add`. Claude Code copies the plugin into its cache at install; each
+   rerun of the installer installs it again when that copy is from another commit, so the plugin is
+   the commit the installer last ran at. The skill is then `/hx:hx-work`. Earlier installs' entries in
    `settings.json` and their skill link are removed, and nothing else there. If a `claude plugin`
    step fails, or with `--no-claude-plugin`, the installer does what it did before the plugin: it
    links the `hx-work` skill into `~/.claude/skills/` (as `/hx-work`; it refuses to replace a

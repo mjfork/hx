@@ -383,8 +383,11 @@ uninstall_hooks() { # removes only hx's own entries, whichever options installed
 }
 
 # --- the hx Claude Code plugin: this checkout is its marketplace, so the hooks and the skill come
-# from the same commit as the watcher. A directory marketplace loads the plugin in place, from
-# $REPO/claude, so a pull reaches the next session without a reinstall.
+# from the same commit as the watcher. Claude Code keeps a copy of the plugin in its cache, made at
+# install. Today's Claude Code runs a directory marketplace's hooks from the folder itself
+# ($REPO/claude); a later one may run that copy. So the copy is kept at this checkout's commit:
+# whenever it was made from another, the plugin is installed again (`claude plugin update` keeps a
+# copy whose version number is unchanged).
 
 plugin_query() { # what `claude plugin <list command> --json` says of hx: the marketplace's folder or none; the plugin on, off or none
   local out
@@ -424,10 +427,23 @@ install_claude_plugin() { # the skill and the hooks as the hx plugin; returns 1,
   fi
   if ! state=$(plugin_query list) && ! ((DRY)); then warn "\`claude plugin list\` failed"; return 1; fi
   case $state in
-    on) say "hx@hx: installed; it loads from $REPO/claude, so new sessions run this checkout's hooks" ;;
+    on) local made head
+      made=$(plugin_commit) head=$(git -C "$REPO" rev-parse HEAD 2>/dev/null || true)
+      if [[ -n $head && $made == "$head" ]]; then say "hx@hx: installed from this checkout's commit (${head:0:7})"
+      else
+        say "hx@hx: installed from ${made:-an unknown commit}, not this checkout's ${head:-commit}: installing it again"
+        act claude plugin uninstall hx@hx && act claude plugin install hx@hx ||
+          { warn "hx@hx could not be installed again from this checkout"; return 1; }
+      fi ;;
     off) warn "hx@hx is installed but disabled, so its hooks and skill are off and holds wake idle panes again: claude plugin enable hx@hx" ;;
     *) act claude plugin install hx@hx || { warn "\`claude plugin install hx@hx\` failed"; return 1; } ;;
   esac
+}
+
+plugin_commit() { # the commit Claude Code made its copy of hx@hx from, or nothing
+  "$PY" -c 'import json, sys
+rows = json.load(open(sys.argv[1], encoding="utf-8")).get("plugins", {}).get("hx@hx") or [{}]
+print(rows[0].get("gitCommitSha") or "")' "$CLAUDE_DIR/plugins/installed_plugins.json" 2>/dev/null || true
 }
 
 leave_settings() { # the plugin took over: drop exactly what earlier installs put in settings.json and the skills folder

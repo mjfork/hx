@@ -16,7 +16,7 @@ from hx import version
 from hx.cli import main
 
 REPO = Path(__file__).parent.parent
-SKIP = shutil.ignore_patterns(".venv", "__pycache__", "*.pyc", "dist", "tmp", ".worktrees", "*.bundle")
+SKIP_NAMES = (".venv", "__pycache__", "*.pyc", "dist", "tmp", ".worktrees", "*.bundle")
 
 
 def git(tree: Path, *args: str) -> str:
@@ -70,13 +70,14 @@ def test_a_repo_that_merely_surrounds_an_installed_copy_is_not_reported(tmp_path
 
 @pytest.fixture(scope="module")
 def committed(tmp_path_factory):
-    """A copy of this working tree with everything committed: a checkout of its own, clean, with its own sha."""
+    """A copy of this working tree with everything committed: a checkout of its own, clean, with its own sha.
+    A repo of its own, never the copied .git: in a worktree that is a file naming the real repository, and the
+    commit below would land on the branch under test."""
     tree = tmp_path_factory.mktemp("hx-copy") / "hx"
-    shutil.copytree(REPO, tree, ignore=SKIP)
+    shutil.copytree(REPO, tree, ignore=shutil.ignore_patterns(".git", *SKIP_NAMES))
+    git(tree, "init", "-q")
     git(tree, "add", "-A")
-    # --allow-empty: the tree under test is as often clean as dirty, and the copy needs a commit of its own either way
-    git(tree, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty",
-        "-m", "the tree under test")
+    git(tree, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "the tree under test")
     assert git(tree, "status", "--porcelain") == ""
     return tree
 
