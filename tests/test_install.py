@@ -786,3 +786,110 @@ def test_on_macos_the_watcher_is_a_launchd_agent(box, monkeypatch):
     out = subprocess.run(["bash", str(SCRIPT), "--uninstall"], capture_output=True, text=True, env=env)
     assert out.returncode == 0, out.stdout + out.stderr
     assert not agent.exists() and f"launchctl bootout gui/{uid}/com.hx.watch" in box.calls()
+
+
+# --- the hx Claude Code plugin ---
+
+CLAUDE = '''import json, os, sys
+from pathlib import Path
+home = Path(os.environ["HOME"])
+with open(home / "calls.log", "a") as log:
+    log.write("claude " + " ".join(sys.argv[1:]) + "\\n")
+a = [x for x in sys.argv[1:] if x != "--json"]
+if a[:1] != ["plugin"]:
+    sys.exit(0)
+if (home / "claude-plugin-fail").exists():
+    print("error: plugins are unavailable", file=sys.stderr); sys.exit(1)
+f = home / "claude-plugins.json"
+st = json.loads(f.read_text()) if f.exists() else {"markets": [], "plugins": []}
+cmd = a[1:]
+if cmd == ["marketplace", "list"]:
+    print(json.dumps(st["markets"])); sys.exit(0)
+elif cmd[:2] == ["marketplace", "add"]:
+    st["markets"].append({"name": "hx", "source": "directory", "path": cmd[2]})
+elif cmd == ["marketplace", "remove", "hx"]:
+    st["markets"] = [m for m in st["markets"] if m["name"] != "hx"]
+elif cmd == ["list"]:
+    print(json.dumps(st["plugins"])); sys.exit(0)
+elif cmd == ["install", "hx@hx"]:
+    st["plugins"].append({"id": "hx@hx", "enabled": True})
+elif cmd == ["uninstall", "hx@hx"]:
+    st["plugins"] = [p for p in st["plugins"] if p["id"] != "hx@hx"]
+f.write_text(json.dumps(st))
+'''
+
+
+@pytest.fixture
+def plugin_box(box):
+    (box.bin / "claude").write_text(f"#!{sys.executable}\n" + CLAUDE)
+    box.state = lambda: json.loads((box.home / "claude-plugins.json").read_text())
+    return box
+
+
+def test_the_plugin_carries_the_skill_and_the_hooks(plugin_box):
+    out = plugin_box()
+    calls = plugin_box.calls()
+    assert f"claude plugin marketplace add {REPO.resolve()}" in calls and "claude plugin install hx@hx" in calls
+    assert plugin_box.state()["plugins"] == [{"id": "hx@hx", "enabled": True}]
+    assert not hook_commands(plugin_box.home) and not (plugin_box.home / ".claude/skills/hx-work").exists()
+    assert "/hx:hx-work" in out.stdout and "putting the skill in" not in out.stdout
+    assert not (plugin_box.home / ".config/hx/hooks-off").exists()        # Linux: every hook on
+    again = plugin_box()
+    assert "hx@hx: installed" in again.stdout
+    assert plugin_box.calls().count("marketplace add") == 1 and plugin_box.calls().count("plugin install") == 1
+
+
+def test_a_hook_a_box_skips_is_listed_for_the_plugin_to_skip(plugin_box):
+    plugin_box.env["FAKE_UNAME"] = "Darwin"
+    plugin_box("--no-freshness-hook")
+    off = (plugin_box.home / ".config/hx/hooks-off").read_text().split()
+    assert off == ["mem-gate", "checkout-freshness"]                     # mem-gate: off Linux by default
+    plugin_box("--mem-gate")
+    assert not (plugin_box.home / ".config/hx/hooks-off").exists()
+
+
+def test_moving_to_the_plugin_removes_only_what_hx_put_in_settings(plugin_box):
+    s = plugin_box.home / ".claude/settings.json"
+    s.parent.mkdir(parents=True)
+    mine = {"type": "command", "command": "/x/mine.sh"}
+    s.write_text(json.dumps({"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [mine]}]}}))
+    plugin_box("--no-claude-plugin")
+    assert hook_commands(plugin_box.home) == ALL_HOOKS | {"/x/mine.sh"}
+    assert (plugin_box.home / ".claude/skills/hx-work").is_symlink()
+    out = plugin_box()
+    assert "the plugin runs them now" in out.stdout and "the plugin carries it now, as /hx:hx-work" in out.stdout
+    assert hook_commands(plugin_box.home) == {"/x/mine.sh"}
+    assert not (plugin_box.home / ".claude/skills/hx-work").exists()
+
+
+def test_when_a_plugin_step_fails_the_settings_take_the_hooks(plugin_box):
+    (plugin_box.home / "claude-plugin-fail").touch()
+    out = plugin_box()
+    assert "putting the skill in" in out.stdout
+    assert hook_commands(plugin_box.home) == ALL_HOOKS
+    assert (plugin_box.home / ".claude/skills/hx-work").is_symlink()
+    assert "/hx:hx-work" not in out.stdout
+
+
+def test_a_marketplace_from_elsewhere_is_left_unless_forced(plugin_box):
+    (plugin_box.home / "claude-plugins.json").write_text(json.dumps(
+        {"markets": [{"name": "hx", "source": "directory", "path": "/opt/other-hx"}], "plugins": []}))
+    out = plugin_box()
+    assert "comes from /opt/other-hx" in out.stdout and "marketplace add" not in plugin_box.calls()
+    plugin_box("--force")
+    assert plugin_box.state()["markets"] == [{"name": "hx", "source": "directory", "path": str(REPO.resolve())}]
+
+
+def test_uninstall_removes_the_plugin_and_its_marketplace(plugin_box):
+    plugin_box.env["FAKE_UNAME"] = "Darwin"
+    plugin_box()
+    assert (plugin_box.home / ".config/hx/hooks-off").exists()
+    plugin_box("--uninstall")
+    assert plugin_box.state() == {"markets": [], "plugins": []}
+    assert not (plugin_box.home / ".config/hx/hooks-off").exists()
+
+
+def test_dry_run_with_the_plugin_changes_nothing(plugin_box):
+    out = plugin_box("--dry-run")
+    assert "[dry-run] claude plugin marketplace add" in out.stdout and "[dry-run] claude plugin install hx@hx" in out.stdout
+    assert not (plugin_box.home / "claude-plugins.json").exists()

@@ -1,6 +1,6 @@
 ---
 name: hx-work
-description: Work one trk root as the solo session of its hx Space, from claim to verified through the trk stage gates (following this machine's own stage steps where it has an hx-work.md). Use when a session starts with `/hx-work <tr-id>` (hx start runs it in tab 1 of a solo Space, with HX_ROLE=solo), or when told to resume one.
+description: Work one trk root as the solo session of its hx Space, from claim to verified through the trk stage gates (following this machine's own stage steps where it has an hx-work.md). Use when a session starts with `/hx:hx-work <tr-id>` or `/hx-work <tr-id>` (hx start runs it in tab 1 of a solo Space, with HX_ROLE=solo), or when told to resume one.
 ---
 
 # Work a root solo

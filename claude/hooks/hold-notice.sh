@@ -7,6 +7,8 @@
 # Which hold a session heard is kept in hold-told/<session_id> beside hold.json (the id comes from the
 # hook's JSON on stdin; without one it only says HOLD). Prints nothing when there is no hold and nothing
 # is owed, never waits more than 5 seconds, and always exits 0.
+# The hx plugin runs it on every box; hooks-off lists the hooks a box opted out of (install.sh writes it).
+[[ -n ${HX_PLUGIN:-} ]] && grep -qsx hold-notice "${XDG_CONFIG_HOME:-$HOME/.config}/hx/hooks-off" && exit 0
 f=${HX_STATE_DIR:-$HOME/.local/state/hx}/hold.json
 [[ -e ${f%/*} ]] || exit 0                                # no state folder: hx never ran, no hold
 unreadable="HOLD: $f cannot be read, so the machine counts as held. Start no new sessions, builds, tests or deploys; ask who holds it."

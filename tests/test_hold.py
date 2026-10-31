@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-from hx import hold
+from hx import hold, plugin
 from hx.cli import main
 from hx.herdr import Pane
 from hx.reconcile import reconcile
@@ -541,9 +541,9 @@ def test_tell_names_the_way_whatever_is_installed(trk_home, tmp_path, claude_set
 
 def test_unreadable_settings_count_as_no_hook(claude_settings):
     claude_settings.write_text("{oops")
-    assert not hold.notice_installed()
+    assert not plugin.hold_notice()
     claude_settings.write_text('{"hooks": {"UserPromptSubmit": "x"}}')
-    assert not hold.notice_installed()
+    assert not plugin.hold_notice()
 
 
 def prompt_hook(tmp_path, session="s-1"):
@@ -571,3 +571,38 @@ def test_a_session_id_that_is_not_a_plain_name_keeps_no_record(tmp_path):
     write(tmp_path / "hold.json")
     assert prompt_hook(tmp_path, "../escape").startswith("HOLD")
     assert not (tmp_path.parent / "escape").exists() and not list((tmp_path / "hold-told").glob("*"))
+
+
+def installed_plugin(settings, enabled=True):
+    d = settings.parent
+    (d / "plugins").mkdir(exist_ok=True)
+    (d / "plugins/installed_plugins.json").write_text(json.dumps({"version": 2, "plugins": {"hx@hx": [{"scope": "user"}]}}))
+    settings.write_text(json.dumps({"enabledPlugins": {"hx@hx": enabled}}))
+
+
+def test_the_hx_plugin_tells_sessions_unless_disabled_or_opted_out(trk_home, tmp_path, claude_settings):
+    write(tmp_path / "hold.json")
+    installed_plugin(claude_settings)
+    herdr = FakeHerdr([A])
+    run(trk_home, tmp_path, herdr)
+    assert herdr.wakes == []
+    installed_plugin(claude_settings, enabled=False)                     # disabled: its hooks do not run
+    assert not plugin.hold_notice()
+    installed_plugin(claude_settings)
+    (claude_settings.parent / "hooks-off").write_text("hold-notice\n")   # install.sh --no-hold-notice
+    assert not plugin.hold_notice()
+
+
+def test_hooks_off_quiets_only_the_plugins_copy_of_the_hook(tmp_path):
+    import os
+    import subprocess
+    from pathlib import Path
+    script = Path(__file__).parent.parent / "claude/hooks/hold-notice.sh"
+    (tmp_path / "cfg/hx").mkdir(parents=True)
+    (tmp_path / "cfg/hx/hooks-off").write_text("hold-notice\n")
+    write(tmp_path / "hold.json")
+    env = {**os.environ, "HX_STATE_DIR": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path / "cfg")}
+    hook = lambda **e: subprocess.run(["bash", str(script)], capture_output=True, text=True,  # noqa: E731
+                                      stdin=subprocess.DEVNULL, env={**env, **e}).stdout
+    assert hook(HX_PLUGIN="1") == ""
+    assert hook().startswith("HOLD")                                     # a settings.json copy still speaks

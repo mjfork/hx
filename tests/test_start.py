@@ -50,6 +50,17 @@ def solo_root(sh, repo, *extra):
     return ticket_root(sh, repo, *extra)
 
 
+def test_with_the_hx_plugin_the_skill_is_named_after_it(trk_home, sh, tmp_path, repo, monkeypatch, claude_settings):
+    d = claude_settings.parent
+    (d / "plugins").mkdir()
+    (d / "plugins/installed_plugins.json").write_text(json.dumps({"plugins": {"hx@hx": [{"scope": "user"}]}}))
+    monkeypatch.setattr("hx.config.shutil.which", lambda name: None)
+    r = solo_root(sh, repo)
+    h = FakeHerdr([])
+    go(trk_home, tmp_path, h, r, Recorder())
+    assert h.calls[2][2].endswith(f"'/hx:hx-work {r}'")
+
+
 def test_childless_root_starts_solo_through_claude_worker(trk_home, sh, tmp_path, repo, monkeypatch):
     monkeypatch.setattr("hx.config.shutil.which", lambda name: f"/opt/bin/{name}")   # installed here
     r = solo_root(sh, repo)

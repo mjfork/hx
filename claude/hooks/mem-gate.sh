@@ -5,10 +5,13 @@
 # it denies the command and tells the session to wait and retry. Fails open on any error.
 # Heavy means jest, vitest, tsc or playwright in command position, or npm test / type-check / build;
 # MEM_GATE_PATTERN (an extended regex matched against the command) replaces that list.
-# Disable: remove its entry from ~/.claude/settings.json hooks.PreToolUse, or export MEM_GATE_OFF=1.
+# Disable: remove its entry from ~/.claude/settings.json hooks.PreToolUse (from the hx plugin: install.sh
+# --no-mem-gate, which lists it in ~/.config/hx/hooks-off), or export MEM_GATE_OFF=1.
 # MEM_GATE_MEMINFO (default /proc/meminfo) is for tests. hx's install.sh adds it (on Linux).
 
 [ -n "$MEM_GATE_OFF" ] && exit 0
+# The hx plugin runs it on every box; hooks-off lists the hooks a box opted out of (install.sh writes it).
+[ -n "$HX_PLUGIN" ] && grep -qsx mem-gate "${XDG_CONFIG_HOME:-$HOME/.config}/hx/hooks-off" && exit 0
 MIN_MB=${MEM_GATE_MB:-16384}
 MAX_PROCS=${MEM_GATE_MAX_PROCS:-20}
 

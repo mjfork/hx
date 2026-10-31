@@ -1,0 +1,15 @@
+{
+  "name": "hx",
+  "description": "hx's Claude Code side, pinned to the hx checkout it comes from.",
+  "owner": {
+    "name": "Michael Fork"
+  },
+  "plugins": [
+    {
+      "name": "hx",
+      "description": "The hx-work skill a solo session runs, and hx's hooks: the machine-wide hold told at each session start and prompt (never by waking an idle session), heavy commands held while memory is short, and a stale checkout named at session start",
+      "source": "./claude",
+      "category": "productivity"
+    }
+  ]
+}

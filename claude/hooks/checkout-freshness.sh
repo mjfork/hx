@@ -7,8 +7,10 @@
 #
 # The base is BASE_BRANCH, else the remote's default branch (origin/HEAD), else develop, else main.
 # Contract: emits JSON on stdout with hookSpecificOutput.additionalContext, or nothing.
-# It must NEVER fail the session: every path exits 0. hx's install.sh adds it.
+# It must NEVER fail the session: every path exits 0. hx's install.sh adds it (or the hx plugin carries it).
 set -uo pipefail
+# The hx plugin runs it on every box; hooks-off lists the hooks a box opted out of (install.sh writes it).
+[[ -n ${HX_PLUGIN:-} ]] && grep -qsx checkout-freshness "${XDG_CONFIG_HOME:-$HOME/.config}/hx/hooks-off" && exit 0
 
 cd "${CLAUDE_PROJECT_DIR:-$PWD}" 2>/dev/null || exit 0
 git rev-parse --git-dir >/dev/null 2>&1 || exit 0

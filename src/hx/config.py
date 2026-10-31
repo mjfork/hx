@@ -6,9 +6,11 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
+from hx import plugin
+
 MODEL = "claude-sonnet-5-5"
 COMMANDS = {"orchestrator": "claude --model {model} '/hx-orchestrate {root}'",
-            "solo": "{claude} --model '{{model}}' --effort {{effort}} -w {{worktree}} '/hx-work {{root}}'"}
+            "solo": "{claude} --model '{{model}}' --effort {{effort}} -w {{worktree}} '{skill} {{root}}'"}
 
 
 @dataclass(frozen=True)
@@ -49,9 +51,10 @@ def load_humans(path: Path) -> dict[str, list[str]]:
 
 
 def _default_commands() -> dict:
-    """Solo sessions run under claude-worker (an auto-compact backstop) where it is installed."""
+    """Solo sessions run under claude-worker (an auto-compact backstop) where it is installed, and start
+    hx-work by its name there: /hx:hx-work from the hx plugin, else /hx-work."""
     claude = "claude-worker" if shutil.which("claude-worker") else "claude"
-    return {**COMMANDS, "solo": COMMANDS["solo"].format(claude=claude)}
+    return {**COMMANDS, "solo": COMMANDS["solo"].format(claude=claude, skill=plugin.skill())}
 
 
 def load_config(path: Path) -> Config:

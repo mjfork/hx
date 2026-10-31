@@ -14,7 +14,7 @@ Sessions hear a hold from claude/hooks/hold-notice.sh, on SessionStart and on ea
 only moments a session can start anything. An idle session is never woken to be told: typing a line into
 it makes it run a turn that re-sends its whole context, for a session that was not going to act, and a swap
 watcher's hold comes exactly when the box can least afford a turn per session. With `[hold] tell = "wake"`,
-or "auto" (the default) on a box where settings.json runs no hold-notice hook (notice_installed()), the
+or "auto" (the default) on a box where no hold-notice hook runs at each prompt (hx.plugin.hold_notice()), the
 watcher instead types HOLD and RESUME into each live idle Claude pane once (wakes()).
 """
 import fcntl
@@ -197,20 +197,6 @@ def hold_text(rec: dict) -> str:
 
 def resume_text(h: dict) -> str:
     return f"RESUME (hx {h['id']}): the hold by {h['by']} is over ({h['reason']}). Normal rules apply again."
-
-
-def claude_settings() -> Path:
-    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "settings.json"
-
-
-def notice_installed() -> bool:
-    """Claude Code runs hold-notice.sh at each prompt, so a session hears a hold without being woken."""
-    try:
-        hooks = json.loads(claude_settings().read_text()).get("hooks") or {}
-        return any("hold-notice.sh" in (h.get("command") or "")
-                   for e in hooks.get("UserPromptSubmit") or [] for h in e.get("hooks") or [])
-    except (OSError, ValueError, AttributeError, TypeError):
-        return False
 
 
 def wakes(st: Status, state, panes, path: Path, now: float, tell: str = "prompt") -> tuple[list[Wake], list[str]]:

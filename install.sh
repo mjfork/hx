@@ -3,7 +3,7 @@
 #
 #   ./install.sh [--dry-run] [--no-editable] [--no-service] [--no-sidebar] [--force] [--me NAME]
 #                [--no-launch-guard] [--no-claude-worker] [--no-mem-gate] [--no-freshness-hook]
-#                [--no-hold-notice]
+#                [--no-hold-notice] [--no-claude-plugin]
 #   ./install.sh --uninstall [--dry-run]
 #   ./install.sh make-bundle [FILE]
 #
@@ -22,17 +22,18 @@ DRY=0 UNINSTALL=0 EDITABLE=1 FORCE=0 SERVICE=1 SIDEBAR=1 ME=${USER:-$(id -un)} M
 # The extras are on by default; the launch guard and the memory gate read /proc, so only on Linux.
 # ASKED: the ones named on the command line, which refuse a differing script instead of skipping it.
 LINUX=0; [[ $(uname -s) == Linux ]] && LINUX=1
-LAUNCH_GUARD=$LINUX CLAUDE_WORKER=1 MEM_GATE=$LINUX FRESHNESS=1 HOLD_NOTICE=1 ASKED=:
+LAUNCH_GUARD=$LINUX CLAUDE_WORKER=1 MEM_GATE=$LINUX FRESHNESS=1 HOLD_NOTICE=1 CLAUDE_PLUGIN=1 ASKED=:
 
 usage() {
   cat <<'EOF'
 Usage: install.sh [options]
        install.sh make-bundle [FILE]
 
-Installs hx from this checkout: the `hx` command (with uv), the hx-work Claude Code skill, a
-starter config if none exists, the needs-you list in herdr's Agents panel, and the watcher as a
-systemd user service. It also installs five extras that keep many sessions cheap and safe: a
-worker wrapper, a launch guard and three Claude Code hooks. Each has a --no-* option to skip it.
+Installs hx from this checkout: the `hx` command (with uv), the hx Claude Code plugin (the
+hx-work skill and hx's hooks, from this checkout's own marketplace), a starter config if none
+exists, the needs-you list in herdr's Agents panel, and the watcher as a systemd user service.
+It also installs the extras that keep many sessions cheap and safe: a worker wrapper, a launch
+guard and three Claude Code hooks. Each has a --no-* option to skip it.
 
 Options:
   --dry-run       print what would happen and change nothing
@@ -58,10 +59,13 @@ Options:
                   skip the checkout-freshness hook in ~/.claude/settings.json: a session whose
                   checkout is behind its base branch is told so when it starts
   --no-hold-notice
-                  skip the hold-notice hook in ~/.claude/settings.json: a session hears a
-                  machine-wide hold (hx hold) when it starts and at each prompt, so the watcher
-                  never wakes an idle session to say it. Without it, the watcher types HOLD and
-                  RESUME into each idle Claude pane, and each one re-sends its whole context
+                  skip the hold-notice hook: a session hears a machine-wide hold (hx hold) when
+                  it starts and at each prompt, so the watcher never wakes an idle session to say
+                  it. Without it, the watcher types HOLD and RESUME into each idle Claude pane,
+                  and each one re-sends its whole context
+  --no-claude-plugin
+                  put the skill in ~/.claude/skills and the hooks in ~/.claude/settings.json, as
+                  before the plugin; also what happens when a `claude plugin` step fails
   --launch-guard, --claude-worker, --mem-gate, --freshness-hook, --hold-notice
                   install that extra even where it is skipped by default, and refuse (without
                   --force) to replace a differing copy instead of leaving it alone
@@ -102,6 +106,7 @@ while (($#)); do
     --no-mem-gate) MEM_GATE=0 ;;
     --no-freshness-hook) FRESHNESS=0 ;;
     --no-hold-notice) HOLD_NOTICE=0 ;;
+    --no-claude-plugin) CLAUDE_PLUGIN=0 ;;
     --me) shift; [[ $# -gt 0 ]] || die "--me needs a name"; ME=$1 ;;
     make-bundle) MODE=bundle; if [[ ${2:-} != "" && ${2:-} != -* ]]; then BUNDLE=$2; shift; fi ;;
     -h | --help) usage; exit 0 ;;
@@ -112,7 +117,7 @@ done
 
 
 CONFIG_HOME=${XDG_CONFIG_HOME:-$HOME/.config}
-CLAUDE_DIR=$HOME/.claude
+CLAUDE_DIR=${CLAUDE_CONFIG_DIR:-$HOME/.claude}   # where `claude plugin` installs too
 # Replaced skills are kept outside every folder Claude Code loads skills from, so a backup never loads as a skill.
 SKILL_BACKUPS=${XDG_DATA_HOME:-$HOME/.local/share}/hx-skill-backups
 SETTINGS=$CLAUDE_DIR/settings.json
@@ -375,6 +380,97 @@ uninstall_hooks() { # removes only hx's own entries, whichever options installed
   say "== Claude Code hooks"
   settings_cmd remove ${MEM_HOOK[@]+"${MEM_HOOK[@]}"} ${FRESH_HOOK[@]+"${FRESH_HOOK[@]}"} ${HOLD_HOOK[@]+"${HOLD_HOOK[@]}"} ||
     warn "$SETTINGS could not be read, so hx's hooks are still in it; remove them by hand"
+}
+
+# --- the hx Claude Code plugin: this checkout is its marketplace, so the hooks and the skill come
+# from the same commit as the watcher. A directory marketplace loads the plugin in place, from
+# $REPO/claude, so a pull reaches the next session without a reinstall.
+
+plugin_query() { # what `claude plugin <list command> --json` says of hx: the marketplace's folder or none; the plugin on, off or none
+  local out
+  command -v claude >/dev/null || return 1
+  out=$(claude plugin "$@" --json 2>/dev/null) || return 1
+  "$PY" -c 'import json, sys
+try:
+    rows = json.loads(sys.argv[2])
+except ValueError:
+    sys.exit(1)
+if not isinstance(rows, list):
+    sys.exit(1)
+if sys.argv[1] == "marketplace":
+    m = next((r for r in rows if isinstance(r, dict) and r.get("name") == "hx"), None)
+    print("none" if m is None else m.get("path") or m.get("repo") or m.get("url") or "somewhere")
+else:
+    p = next((r for r in rows if isinstance(r, dict) and r.get("id") == "hx@hx"), None)
+    print("none" if p is None else "on" if p.get("enabled", True) else "off")' "$1" "$out"
+}
+
+install_claude_plugin() { # the skill and the hooks as the hx plugin; returns 1, changing nothing more, when a step fails
+  say "== Claude Code plugin"
+  [[ -n $PY ]] || find_python || return 1
+  local from state
+  if ! command -v claude >/dev/null; then warn "claude is not on PATH, so the hx plugin cannot be installed"; return 1; fi
+  if ! from=$(plugin_query marketplace list); then warn "\`claude plugin marketplace list\` failed"; return 1; fi
+  if [[ $from == none ]]; then
+    act claude plugin marketplace add "$REPO" || { warn "\`claude plugin marketplace add $REPO\` failed"; return 1; }
+  elif [[ $from != "$REPO" ]]; then
+    if ((FORCE)); then
+      say "--force given: the hx marketplace moves from $from to this checkout"
+      act claude plugin marketplace remove hx && act claude plugin marketplace add "$REPO" ||
+        { warn "the hx marketplace could not be moved to this checkout"; return 1; }
+    else
+      warn "the hx marketplace comes from $from, not this checkout, so the plugin's hooks and skill follow that one; --force points it here"
+    fi
+  fi
+  if ! state=$(plugin_query list) && ! ((DRY)); then warn "\`claude plugin list\` failed"; return 1; fi
+  case $state in
+    on) say "hx@hx: installed; it loads from $REPO/claude, so new sessions run this checkout's hooks" ;;
+    off) warn "hx@hx is installed but disabled, so its hooks and skill are off and holds wake idle panes again: claude plugin enable hx@hx" ;;
+    *) act claude plugin install hx@hx || { warn "\`claude plugin install hx@hx\` failed"; return 1; } ;;
+  esac
+}
+
+leave_settings() { # the plugin took over: drop exactly what earlier installs put in settings.json and the skills folder
+  if [[ -e $SETTINGS ]] && grep -qF "$REPO/claude/hooks/" "$SETTINGS" 2>/dev/null; then
+    say "hx's hooks move out of $SETTINGS: the plugin runs them now"
+    settings_cmd remove ${MEM_HOOK[@]+"${MEM_HOOK[@]}"} ${FRESH_HOOK[@]+"${FRESH_HOOK[@]}"} ${HOLD_HOOK[@]+"${HOLD_HOOK[@]}"} ||
+      warn "$SETTINGS could not be changed; remove its entries for $REPO/claude/hooks yourself, or they run twice"
+  fi
+  local s
+  for s in ${SKILLS[@]+"${SKILLS[@]}"}; do
+    if [[ -e $MARKS/skill-$s ]]; then say "skill $s: the plugin carries it now, as /hx:$s"
+    elif [[ -e $CLAUDE_DIR/skills/$s || -L $CLAUDE_DIR/skills/$s ]]; then
+      warn "$CLAUDE_DIR/skills/$s was not put there by this script, so it stays, and loads beside the plugin's /hx:$s"
+    fi
+  done
+  uninstall_skills >/dev/null
+}
+
+write_hooks_off() { # the plugin runs every hook it carries: the ones this box opted out of are listed here
+  local off=() f=$CONFIG_HOME/hx/hooks-off
+  if [[ $VIA != plugin ]]; then [[ -e $f ]] && act rm -f "$f"; return 0; fi
+  ((MEM_GATE)) || off+=(mem-gate)
+  ((FRESHNESS)) || off+=(checkout-freshness)
+  ((HOLD_NOTICE)) || off+=(hold-notice)
+  if ((${#off[@]})); then
+    if ((DRY)); then say "[dry-run] list the hooks this box skips in $f: ${off[*]}"
+    else mkdir -p "${f%/*}" && printf '%s\n' "${off[@]}" >"$f"; fi
+  elif [[ -e $f ]]; then act rm -f "$f"; fi
+}
+
+uninstall_claude_plugin() {
+  [[ -e $CONFIG_HOME/hx/hooks-off ]] && act rm -f "$CONFIG_HOME/hx/hooks-off"
+  command -v claude >/dev/null || return 0
+  [[ -n $PY ]] || find_python || return 0
+  local from state
+  state=$(plugin_query list) || state=none
+  from=$(plugin_query marketplace list) || from=none
+  [[ $state == none && $from == none ]] && return 0
+  say "== Claude Code plugin"
+  [[ $state != none ]] && { act claude plugin uninstall hx@hx || warn "\`claude plugin uninstall hx@hx\` failed; remove it with /plugin"; }
+  if [[ $from == "$REPO" ]]; then act claude plugin marketplace remove hx || warn "\`claude plugin marketplace remove hx\` failed"
+  elif [[ $from != none ]]; then say "the hx marketplace comes from $from, not this checkout; leaving it"; fi
+  return 0
 }
 
 check_paths() { # before any change: paths the unit will name must not need systemd quoting
@@ -721,7 +817,7 @@ next_steps() {
 == next steps
 1. Make sure \`hx\` is on your PATH: run \`hx --help\`. If it is not found, run \`uv tool update-shell\`.
 2. Check the config at $CONFIG: the [humans.*] names must be trk actors.
-3. Restart Claude Code so it loads the hx-work skill.
+3. Restart Claude Code so it loads $( [[ ${VIA:-} == plugin ]] && echo 'the hx plugin: its hooks and /hx:hx-work' || echo 'the hx-work skill').
 4. See what the watcher would do: \`hx reconcile --dry-run\`.
 5. Start a solo session on a self-contained trk work item: \`hx start <tr-id> --dry-run\`, then
    without --dry-run. See README.md.
@@ -741,6 +837,7 @@ if [[ $MODE == bundle ]]; then make_bundle; exit 0; fi
 if ((UNINSTALL)); then
   say "Uninstalling hx. Config ($CONFIG) and state ($STATE_HOME/hx) stay."
   uninstall_service
+  uninstall_claude_plugin
   uninstall_skills
   uninstall_bins
   uninstall_hooks
@@ -773,9 +870,17 @@ install_tool          # before anything else changes: if it fails, the old tool 
 replace_old_service   # before config and state move, so the old watcher cannot write into them
 move_folder "$CONFIG_HOME/$OLD" "$CONFIG_HOME/hx"
 move_folder "$STATE_HOME/$OLD" "$STATE_HOME/hx"
-install_skills
 install_bins
-install_hooks
+if ((CLAUDE_PLUGIN)) && install_claude_plugin; then
+  VIA=plugin
+  ((DRY)) || leave_settings
+else
+  VIA=settings
+  ((CLAUDE_PLUGIN)) && warn "putting the skill in $CLAUDE_DIR/skills and the hooks in $SETTINGS instead"
+  install_skills
+  install_hooks
+fi
+write_hooks_off
 install_config
 install_plugin
 ((SIDEBAR)) && install_sidebar

@@ -110,9 +110,16 @@ The installer:
    optional tools it found.
 2. Installs the `hx` command with `uv tool install --editable`, so a `git pull` in the checkout
    upgrades hx.
-3. Links the `hx-work` skill into `~/.claude/skills/`. It refuses to replace a different skill of
-   that name unless you pass `--force`; the old one is then kept as
-   `~/.local/share/hx-skill-backups/hx-work.<time>`, outside the skills folder so it never loads as a skill.
+3. Installs the hx Claude Code plugin, `hx@hx`: the hx-work skill and hx's hooks (below). This
+   checkout is its marketplace (`.claude-plugin/marketplace.json`, the plugin in `claude/`), added with
+   `claude plugin marketplace add`, and Claude Code loads the plugin from the checkout itself, so a
+   `git pull` reaches each new session. The skill is then `/hx:hx-work`. Earlier installs' entries in
+   `settings.json` and their skill link are removed, and nothing else there. If a `claude plugin`
+   step fails, or with `--no-claude-plugin`, the installer does what it did before the plugin: it
+   links the `hx-work` skill into `~/.claude/skills/` (as `/hx-work`; it refuses to replace a
+   different skill of that name unless you pass `--force`, and keeps the old one as
+   `~/.local/share/hx-skill-backups/hx-work.<time>`, outside the skills folder so it never loads as a
+   skill) and adds the hooks to `~/.claude/settings.json`.
 4. Writes `~/.config/hx/config.toml` if there is none. Asks go to your user name; use
    `--me NAME` to pick another trk actor (trk actor names are lowercase letters, digits and `-`). If trk is an editable install, the config points hx at
    that checkout's contract.
@@ -163,9 +170,12 @@ hook `settings.json` already runs from elsewhere (its own `mem-gate.sh`, say) is
   an idle session to tell it: a typed-in line is a turn that re-sends the session's whole context,
   and a swap hold comes when the box can least afford one per session. See [Holds](#holds).
 
-The hooks run from this checkout, even with `--no-editable`. The installer backs up
-`settings.json` to `settings.json.hx-bak-<time>` before changing it and prints the diff; it never
-touches other hooks.
+The hooks run from this checkout, even with `--no-editable`, so keep the checkout at the commit
+you installed. With the plugin, Claude Code runs every hook in `claude/hooks/hooks.json` on every box:
+the hooks a box skips (`--no-mem-gate`, the memory gate off Linux, and the like) are listed in
+`~/.config/hx/hooks-off`, which the plugin's copy of each hook reads first. Without the plugin, the
+installer backs up `settings.json` to `settings.json.hx-bak-<time>` before changing it and prints
+the diff; it never touches other hooks.
 
 | Option | Effect |
 |---|---|
@@ -179,6 +189,7 @@ touches other hooks.
 | `--no-launch-guard` | skip `launch-guard.sh`, which makes `hx start` wait while the box is busy |
 | `--no-mem-gate` | skip the memory-gate hook for heavy test and build commands |
 | `--no-freshness-hook` | skip the hook that tells a session its checkout is stale |
+| `--no-claude-plugin` | put the skill in `~/.claude/skills` (as `/hx-work`) and the hooks in `~/.claude/settings.json`, not the `hx@hx` plugin |
 | `--no-hold-notice` | skip the hook that tells each session of a hold at its next prompt; the watcher then types HOLD and RESUME into idle panes instead |
 | `--launch-guard` etc. | install that extra even off Linux, and refuse to replace someone else's copy |
 | `--uninstall` | remove what the installer added (see [Uninstall](#uninstall)) |
@@ -189,7 +200,7 @@ Rerunning with the other of editable and `--no-editable` swaps the skill's link 
 The watcher runs while you are logged in. To keep it running after you log out, run
 `loginctl enable-linger $USER` once.
 
-When it finishes, restart Claude Code so it loads the skill, and check `hx --help`. If `hx` is not
+When it finishes, restart Claude Code so it loads the plugin (or the skill and hooks), and check `hx --help`. If `hx` is not
 found, run `uv tool update-shell` and open a new shell.
 
 ## Quickstart
@@ -223,7 +234,7 @@ found, run `uv tool update-shell` and open a new shell.
    ```
 
    hx opens a herdr Space named after the item, starts Claude in a new worktree of the repo with
-   `/hx-work tr-abc12`, and records the binding. The session claims the item and works it through
+   `/hx:hx-work tr-abc12` (`/hx-work` where the skill is not from the plugin), and records the binding. The session claims the item and works it through
    `framed → specd → built → merged → verified`.
 
 4. When the session needs you, it opens a trk ask. You see it in the console inbox
@@ -259,8 +270,9 @@ channels = ["console"]
 solo = "claude-sonnet-5-5"
 
 # The shell command that starts each role. {model}, {effort}, {worktree} and {root} are filled in.
+# Name the skill as this box has it: /hx:hx-work from the hx plugin, /hx-work without it.
 [commands]
-solo = "claude --model '{model}' --effort {effort} -w {worktree} '/hx-work {root}'"
+solo = "claude --model '{model}' --effort {effort} -w {worktree} '/hx:hx-work {root}'"
 
 # Seconds a Space stays open after its root closes and its pane is idle.
 [spaces]
@@ -273,7 +285,7 @@ finish = "act"
 
 # How a session hears a hold: "prompt" (the hold-notice hook tells it at its next prompt),
 # "wake" (the watcher types it into each idle pane), or "auto" (the default): prompt where
-# ~/.claude/settings.json runs hold-notice.sh at each prompt, else wake.
+# the hx plugin or ~/.claude/settings.json runs hold-notice.sh at each prompt, else wake.
 [hold]
 tell = "auto"
 
@@ -341,8 +353,8 @@ on that same descriptor, so a FIFO put in its place never makes a reader wait.
 `hx hold` replaces the file in one step, so a reader never sees half of it. The watcher removes a
 file whose `until` has passed and writes HOLD and RESUMED lines to the inbox.
 
-<a id="holds"></a>Sessions hear a hold from `claude/hooks/hold-notice.sh`, which the installer adds
-as a SessionStart and a UserPromptSubmit hook. It reads the file by the same rules, prints the hold
+<a id="holds"></a>Sessions hear a hold from `claude/hooks/hold-notice.sh`, which the hx plugin (or, without it,
+`settings.json`) runs as a SessionStart and a UserPromptSubmit hook. It reads the file by the same rules, prints the hold
 with each prompt while it lasts, and prints RESUME once at a session's first prompt after it ends
 (it keeps which hold each session heard in `hold-told/` beside `hold.json`). An idle session costs
 nothing during a hold and hears it when it next acts. Where no such hook is installed
@@ -438,7 +450,8 @@ trk checkout, hx already uses the current contract.
 ./install.sh --uninstall
 ```
 
-This stops and removes the service, removes the skill, the launch guard and the launchers if you
+This stops and removes the service, removes the `hx@hx` plugin (and the hx marketplace, if it is this
+checkout) and `~/.config/hx/hooks-off`, removes the skill, the launch guard and the launchers if you
 have not edited them, takes hx's own hooks out of `~/.claude/settings.json`, and removes the `hx` command if the
 installer added it. It never touches the config or the state directory; delete
 `~/.config/hx` and `~/.local/state/hx` yourself if you want them gone.
@@ -482,6 +495,8 @@ The tests need `trk` on PATH. The design, its amendments and the implementation 
 | `scripts/claude-worker` | starts a worker session that auto-compacts at 250k tokens (installed by default) |
 | `scripts/claude-sme` | starts a coordinator, driver or SME session pinned at 500k (installed with claude-worker) |
 | `scripts/merge_settings.py` | adds and removes hx's hooks in `settings.json` |
-| `claude/hooks/` | Claude Code hooks: `hold-notice.sh`, `mem-gate.sh`, `checkout-freshness.sh` |
+| `claude/hooks/` | Claude Code hooks: `hold-notice.sh`, `mem-gate.sh`, `checkout-freshness.sh`, and `hooks.json`, which the plugin runs them from |
+| `claude/.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json` | the `hx@hx` plugin (`claude/`) and this checkout as its marketplace. Bump the plugin's version with every change under `claude/` (`tests/test_plugin.py` checks) |
+| `src/hx/plugin.py` | whether the plugin is installed: the skill's name, and whether a hook tells sessions of a hold |
 | `tests/` | the suite |
 | `docs/` | design, plans and live-check records |
