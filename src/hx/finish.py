@@ -2,13 +2,18 @@
 
 A finish archives tmp/ and every ignored file that cannot be rebuilt, removes the tree with git's
 careful remove, deletes the local branch when it is the merged PR's head and is on a remote, and
-clears the trk record. A tree is kept, and reported, when it has uncommitted changes, untracked files
-outside tmp/, commits on no remote, a live pane in it, is locked, belongs to another repo, its
-session's pane now runs another session, its archive would pass MAX_BYTES, or no trk item records it
-with this session. One tree is finished per pass, so the pass is never held for long.
+clears the trk record. Only merged work is ever removed: after a fetch, the tree's HEAD has no commit
+missing from its remote's default branch, or a merged PR's head is at or after it. Any doubt (a failed
+fetch, no default branch, no gh) keeps the tree. A tree is also kept, and reported, when it has
+uncommitted changes, untracked files outside tmp/, commits on no remote, a live pane in it, a lock
+that is not stale (a lock whose reason names a pid that is not running on this host is cleared), belongs
+to another repo, its session's pane now runs another session, its archive would pass MAX_BYTES, or no
+trk item records it with this session. One tree is finished per pass, so the pass is never held for long.
+`hx finish --tree <path>` finishes one tree on request, under the same rules, from inside it.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -27,6 +32,9 @@ GIVE_UP_S = 86400        # a candidate that keeps failing for a day is dropped, 
 MODES = ("act", "report", "off")
 
 
+LOCK_PID = re.compile(r"\bpid\D{0,3}(\d+)", re.IGNORECASE)   # Claude Code: "claude ... (pid 123 start ...)"
+
+
 class Keep(Exception):
     """The tree stays where it is; the message says why."""
 
@@ -34,7 +42,7 @@ class Keep(Exception):
 @dataclass(frozen=True)
 class Tree:
     path: str
-    item: str
+    item: str | None      # None: no trk item records it (`hx finish --tree` only)
     branch: str | None
     repo: str
     archive: str          # the expanded destination
@@ -139,15 +147,74 @@ def _common_dir(path: str) -> str:
     return os.path.realpath(os.path.join(path, _git("rev-parse", "--git-common-dir", cwd=path).strip()))
 
 
-def plan(t: Tree, live_dirs: list[str]) -> tuple[list[str], dict]:
-    """What to archive (paths relative to the tree) and the tree's git record, or Keep with the reason."""
+def _lock(reason) -> int:
+    """The pid of a stale lock, to clear at the remove; Keep when the lock holds."""
+    m = LOCK_PID.search(reason) if isinstance(reason, str) else None
+    if not m:
+        raise Keep(f"it is locked ({reason})" if isinstance(reason, str) else "it is locked")
+    pid = int(m.group(1))
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return pid
+    except (PermissionError, OverflowError, ValueError):
+        pass
+    raise Keep(f"it is locked by pid {pid}, which is running")
+
+
+def _ok(*args: str, cwd: str) -> str | None:
+    try:
+        return _git(*args, cwd=cwd).strip() or None
+    except (RuntimeError, OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def _default_branch(tree: str, remote: str) -> str | None:
+    """`<remote>/<its default branch>`, from the local record of it or else from the remote itself."""
+    local = _ok("symbolic-ref", "-q", "--short", f"refs/remotes/{remote}/HEAD", cwd=tree)
+    if local:
+        return local
+    sym = _ok("ls-remote", "--symref", remote, "HEAD", cwd=tree) or ""
+    m = re.match(r"ref: refs/heads/(\S+)\tHEAD", sym)
+    ref = f"{remote}/{m.group(1)}" if m else None
+    return ref if ref and _ok("rev-parse", "-q", "--verify", f"refs/remotes/{ref}", cwd=tree) else None
+
+
+def _merged(t: Tree, rec: dict, merged) -> None:
+    """Keep unless the tree's work is merged: by ancestry into its remote's default branch after a fetch,
+    or by a merged PR whose head is the tree's HEAD or after it (a squash merge)."""
+    branch = str(rec.get("branch", "")).removeprefix("refs/heads/") or t.branch
+    remote = (_ok("config", f"branch.{branch}.remote", cwd=t.path) if branch else None) or "origin"
+    try:
+        _git("fetch", "--quiet", remote, cwd=t.path)
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+        raise Keep(f"not known to be merged: the fetch from {remote} failed ({e})") from None
+    head = _git("rev-parse", "HEAD", cwd=t.path).strip()
+    base = _default_branch(t.path, remote)
+    if base:
+        n = _git("rev-list", "--count", f"{base}..HEAD", cwd=t.path).strip()
+        if n == "0":
+            return
+        why = f"{n} commit(s) not on {base}"
+    else:
+        why = f"no default branch of {remote} to compare with"
+    pr = merged(t.repo, branch) if branch else None
+    if pr and (pr == head or subprocess.run(["git", "merge-base", "--is-ancestor", head, pr], cwd=t.path,
+                                            capture_output=True, timeout=60).returncode == 0):
+        return
+    raise Keep(f"not merged: {why}, and no merged PR at or after its head")
+
+
+def plan(t: Tree, live_dirs: list[str], merged=None) -> tuple[list[str], dict]:
+    """What to archive (paths relative to the tree) and the tree's git record, or Keep with the reason.
+    A stale lock is noted in the record as `stale_pid`, and cleared only at the remove."""
     if any(d == t.path or d.startswith(t.path + os.sep) for d in live_dirs):
         raise Keep("a live pane works in it")
     rec = next((w for w in _worktrees(t.repo) if w["path"] == t.path), None)
     if rec is None or _common_dir(t.path) != _common_dir(t.repo):
         raise Keep(f"it is not a worktree of {t.repo}")
     if "locked" in rec:
-        raise Keep("it is locked")
+        rec["stale_pid"] = _lock(rec["locked"])
     keep, untracked = [], []
     for code, rel in _status(t.path):
         if code == "!!":
@@ -163,6 +230,7 @@ def plan(t: Tree, live_dirs: list[str]) -> tuple[list[str], dict]:
     ahead = _git("rev-list", "--count", "HEAD", "--not", "--remotes", cwd=t.path).strip()
     if ahead != "0":
         raise Keep(f"{ahead} commit(s) on no remote")
+    _merged(t, rec, merged or gh_merged)
     files = (["tmp"] if os.path.lexists(os.path.join(t.path, "tmp")) else []) + keep
     total = sum(_size(t.path, f) for f in files)
     if total > MAX_BYTES:
@@ -225,21 +293,56 @@ def finish(t: Tree, files: list[str], rec: dict, trk, merged, now: float) -> str
     """Archive, remove, then the branch and the trk record. Returns the note; raises Keep when the
     tree stays (after an archive, the Keep names it, so the next pass never archives again)."""
     dest = _archive(t, files, now) if files else None
-    done = f"archived {len(files)} path(s) to {dest}" if dest else "nothing to archive"
+    parts = [f"archived {len(files)} path(s) to {dest}" if dest else "nothing to archive"]
     try:
         _drop(t, files)
+        if rec.get("stale_pid"):
+            now_rec = next((w for w in _worktrees(t.repo) if w["path"] == t.path), {})
+            if now_rec.get("locked") != rec["locked"]:          # re-locked during the archive: it is live again
+                raise RuntimeError("the tree was locked again since the checks")
+            _git("worktree", "unlock", t.path, cwd=t.repo)
+            parts.append(f"cleared the lock of pid {rec['stale_pid']} (not running)")
         _git("worktree", "remove", t.path, cwd=t.repo)     # no --force: git refuses new work
     except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
-        raise Keep(f"{done}, but the remove failed: {e}") from None
-    parts = [done, "removed"]
+        raise Keep(f"{', '.join(parts)}, but the remove failed: {e}") from None
+    parts.append("removed")
     note = _delete_branch(t, rec, merged)
     if note:
         parts.append(note)
     try:
-        trk.worktree_clear(t.item)
+        if t.item:
+            trk.worktree_clear(t.item)
     except TrkError as e:
         parts.append(f"trk record not cleared: {e}")
     return ", ".join(parts)
+
+
+def one(trk, path: str, now: float, merged=None) -> tuple[bool, str]:
+    """`hx finish --tree <path>`: finish the linked worktree that holds `path`, whoever recorded it, under the
+    rules above but the live-pane one: its caller says the work in it is done, and may be working in it. Every
+    git command runs against the tree and its repo by path, so the caller need not leave the tree. Returns
+    (finished, the line to print)."""
+    merged = merged or gh_merged
+    try:
+        top = os.path.realpath(_git("rev-parse", "--show-toplevel", cwd=path).strip())
+        trees = _worktrees(top)
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
+        return False, f"KEPT  {path}: it is not in a git worktree ({e})"
+    if top == trees[0]["path"]:
+        return False, f"KEPT  {top}: it is the main checkout, not a linked worktree"
+    try:
+        w = trk.where(top)
+        row = w["items"][0] if w else None
+        wt = (row or {}).get("worktree") or {}
+        t = Tree(top, row["id"] if row else None, wt.get("branch"), wt.get("repo") or trees[0]["path"],
+                 expand(row.get("effective_archive") if row else None, top))
+        label = f"{t.path}  {t.item}" if t.item else t.path
+        files, rec = plan(t, [], merged)
+        return True, f"FINISHED  {label}: {finish(t, files, rec, trk, merged, now)}"
+    except Keep as k:
+        return False, f"KEPT  {top}: {k}"
+    except (TrkError, RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as e:
+        return False, f"KEPT  {top}: {type(e).__name__}: {e}"
 
 
 OTHER = "other"     # _tree: a record exists, by another session
@@ -300,11 +403,13 @@ def run(state, trk, panes, mode: str, now: float, merged=None) -> tuple[list[str
                     pane = by_pane.get(cand.get("pane"))
                     if pane is not None and pane.session:
                         raise Keep(f"its pane {pane.pane_id} now runs session {pane.session}")
-                    files, rec = plan(t, live_dirs)
+                    files, rec = plan(t, live_dirs, merged)
                     if mode == "report":
+                        unlock = (f"clear the lock of pid {rec['stale_pid']} (not running), "
+                                  if rec.get("stale_pid") else "")
                         lines.append(f"WOULD FINISH  {t.path}  {t.item}: archive {len(files)} path(s) to "
-                                     f"{t.archive}, remove the tree, delete branch {t.branch} if its PR "
-                                     f"merged")
+                                     f"{t.archive}, {unlock}remove the tree, delete branch {t.branch} if "
+                                     f"its PR merged")
                     else:
                         acted = True
                         lines.append(f"FINISHED  {t.path}  {t.item}: {finish(t, files, rec, trk, merged, now)}")

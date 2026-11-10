@@ -1,6 +1,7 @@
 """finish.py: a worktree is finished when the session that recorded it leaves herdr. Real git repos
 (with a bare remote) and a throwaway trk store; HOME is a temp folder, so no archive lands in ~/work."""
 import json
+import os
 import subprocess
 import tarfile
 from pathlib import Path
@@ -354,3 +355,166 @@ def test_a_pass_finishes_the_tree_of_a_session_that_closed(wt, trk_home, tmp_pat
     assert not wt["tree"].exists()
     assert "FINISHED" in (tmp_path / "inbox.log").read_text()
     assert json.loads((tmp_path / "state.json").read_text())["finish"] == {}
+
+
+# UP-0051: only merged work is removed.
+
+def ahead(wt, msg="work"):
+    """A pushed commit on feat that main does not have."""
+    (wt["tree"] / f"{msg}.txt").write_text(msg + "\n")
+    git("add", f"{msg}.txt", cwd=wt["tree"])
+    git("commit", "-q", "-m", msg, cwd=wt["tree"])
+    git("push", "-q", "origin", "feat", cwd=wt["tree"])
+    return tip(wt)
+
+
+def test_a_clean_pushed_unmerged_tree_is_kept_and_reported(wt):
+    ahead(wt)
+    s = gone(wt)
+    lines, errors = finish.run(s, wt["trk"], [], "act", LATER, merged=never)
+    assert errors == [] and wt["tree"].exists() and not wt["archive"].exists()
+    assert lines == [f"KEPT  {wt['tree']}  {wt['item']}: not merged: 1 commit(s) not on origin/main, and no "
+                     f"merged PR at or after its head; finish it by hand"]
+
+
+def test_report_mode_says_an_unmerged_tree_would_be_kept(wt):
+    ahead(wt)
+    lines, _ = finish.run(gone(wt), wt["trk"], [], "report", LATER, merged=never)
+    assert lines[0].startswith(f"KEPT  {wt['tree']}") and "not merged" in lines[0]
+
+
+def test_a_tree_merged_by_ancestry_is_removed(wt):
+    ahead(wt)
+    git("push", "-q", "origin", "feat:main", cwd=wt["tree"])       # the remote's main now has it
+    lines, _ = finish.run(gone(wt), wt["trk"], [], "act", LATER, merged=never)
+    assert not wt["tree"].exists() and lines[0].startswith("FINISHED")
+
+
+def test_a_tree_merged_by_a_squashed_pr_is_removed(wt):
+    head = ahead(wt)
+    lines, _ = finish.run(gone(wt), wt["trk"], [], "act", LATER, merged=lambda r, b: head if b == "feat" else None)
+    assert not wt["tree"].exists() and "deleted branch feat (PR merged)" in lines[0]
+
+
+def test_a_merged_pr_from_before_the_trees_last_commit_keeps_it(wt):
+    pr = ahead(wt, "first")
+    ahead(wt, "second")
+    lines, _ = finish.run(gone(wt), wt["trk"], [], "act", LATER, merged=lambda r, b: pr)
+    assert wt["tree"].exists() and "not merged: 2 commit(s) not on origin/main" in lines[0]
+
+
+def test_a_gh_that_cannot_answer_and_no_ancestry_keeps_the_tree(wt, monkeypatch):
+    """The real gh_merged, with a gh that fails as it does with no login or no network."""
+    ahead(wt)
+    bin_ = wt["repo"].parent / "bin"
+    bin_.mkdir()
+    (bin_ / "gh").write_text("#!/bin/sh\necho 'error connecting to api.github.com' >&2\nexit 1\n")
+    (bin_ / "gh").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_}:{os.environ['PATH']}")
+    assert finish.gh_merged(str(wt["repo"]), "feat") is None
+    lines, _ = finish.run(gone(wt), wt["trk"], [], "act", LATER)
+    assert wt["tree"].exists() and "not merged" in lines[0]
+
+
+def test_a_failed_fetch_keeps_the_tree(wt):
+    git("remote", "set-url", "origin", str(wt["repo"].parent / "gone.git"), cwd=wt["repo"])
+    lines, _ = finish.run(gone(wt), wt["trk"], [], "act", LATER, merged=lambda r, b: tip(wt))
+    assert wt["tree"].exists()
+    assert "not known to be merged: the fetch from origin failed" in lines[0]
+
+
+def dead_pid() -> int:
+    p = subprocess.Popen(["true"])
+    p.wait()
+    return p.pid
+
+
+def test_a_lock_whose_pid_is_dead_is_cleared_and_the_merged_tree_removed(wt):
+    pid = dead_pid()
+    git("worktree", "lock", "--reason", f"claude agent a1 (pid {pid} start 1)", str(wt["tree"]), cwd=wt["repo"])
+    report, _ = finish.run(gone(wt), wt["trk"], [], "report", LATER, merged=never)
+    assert f"clear the lock of pid {pid} (not running)" in report[0]
+    assert "locked" in git("worktree", "list", "--porcelain", cwd=wt["repo"])       # report changes nothing
+    lines, _ = finish.run(gone(wt), wt["trk"], [], "act", LATER, merged=never)
+    assert not wt["tree"].exists() and f"cleared the lock of pid {pid} (not running)" in lines[0]
+
+
+def test_a_lock_whose_pid_is_running_keeps_the_tree(wt):
+    git("worktree", "lock", "--reason", f"claude agent a1 (pid {os.getpid()} start 1)", str(wt["tree"]),
+        cwd=wt["repo"])
+    lines, _ = finish.run(gone(wt), wt["trk"], [], "act", LATER, merged=never)
+    assert wt["tree"].exists() and f"it is locked by pid {os.getpid()}, which is running" in lines[0]
+
+
+def test_a_lock_that_names_no_pid_keeps_the_tree(wt):
+    git("worktree", "lock", "--reason", "on a removable disk", str(wt["tree"]), cwd=wt["repo"])
+    lines, _ = finish.run(gone(wt), wt["trk"], [], "act", LATER, merged=never)
+    assert wt["tree"].exists() and "it is locked (on a removable disk)" in lines[0]
+
+
+def test_a_worker_finishes_its_own_merged_tree_from_inside_it(wt, sh, monkeypatch):
+    """`hx finish --tree .` from the tree itself: whoever recorded it, with no live-pane rule and no cd."""
+    monkeypatch.chdir(wt["tree"] / "tmp")
+    sh("worktree", "set", wt["item"], "--path", str(wt["tree"]), "--session", "someone-else")
+    done, line = finish.one(wt["trk"], ".", LATER, merged=never)
+    assert done and not wt["tree"].exists() and line.startswith(f"FINISHED  {wt['tree']}  {wt['item']}: ")
+    assert sh("show", wt["item"])["item"]["worktree"] is None
+
+
+def test_finish_tree_keeps_an_unmerged_tree(wt):
+    ahead(wt)
+    done, line = finish.one(wt["trk"], str(wt["tree"]), LATER, merged=never)
+    assert not done and wt["tree"].exists()
+    assert line == f"KEPT  {wt['tree']}: not merged: 1 commit(s) not on origin/main, and no merged PR at or after its head"
+
+
+def test_finish_tree_needs_no_trk_record(wt, sh):
+    sh("worktree", "clear", wt["item"])
+    done, line = finish.one(wt["trk"], str(wt["tree"]), LATER, merged=never)
+    assert done and not wt["tree"].exists() and line.startswith(f"FINISHED  {wt['tree']}: ")
+
+
+def test_finish_tree_refuses_the_main_checkout(wt):
+    done, line = finish.one(wt["trk"], str(wt["repo"]), LATER, merged=never)
+    assert not done and wt["repo"].exists() and "it is the main checkout" in line
+
+
+def test_hx_finish_tree_prints_the_line_and_exits_1_when_kept(wt, monkeypatch, capsys):
+    from hx.cli import main
+    ahead(wt)
+    monkeypatch.setattr(finish, "gh_merged", never)
+    monkeypatch.setattr("hx.cli.Trk", lambda **k: wt["trk"])
+    assert main(["finish", "--tree", str(wt["tree"])]) == 1
+    assert capsys.readouterr().out.startswith(f"KEPT  {wt['tree']}: not merged")
+
+
+def test_a_lock_taken_again_during_the_archive_keeps_the_tree(wt, monkeypatch):
+    """The stale lock is checked again just before the unlock: a session that came back keeps its tree."""
+    git("worktree", "lock", "--reason", f"claude agent a1 (pid {dead_pid()} start 1)", str(wt["tree"]), cwd=wt["repo"])
+    real = finish._archive
+
+    def relock(t, files, now):
+        git("worktree", "unlock", str(wt["tree"]), cwd=wt["repo"])
+        git("worktree", "lock", "--reason", f"claude agent a2 (pid {os.getpid()} start 2)", str(wt["tree"]),
+            cwd=wt["repo"])
+        return real(t, files, now)
+    monkeypatch.setattr(finish, "_archive", relock)
+    lines, _ = finish.run(gone(wt), wt["trk"], [], "act", LATER, merged=never)
+    assert wt["tree"].exists() and "locked again since the checks" in lines[0]
+    assert f"pid {os.getpid()}" in git("worktree", "list", "--porcelain", cwd=wt["repo"])
+
+
+def test_a_merged_pr_after_the_trees_head_counts(wt):
+    """The tree stopped at an earlier commit of the branch; the PR merged with more on top."""
+    head = ahead(wt, "first")
+    later = git("commit-tree", "HEAD^{tree}", "-p", head, "-m", "more", cwd=wt["tree"]).strip()
+    git("push", "-q", "origin", f"{later}:refs/heads/feat", cwd=wt["tree"])
+    git("fetch", "-q", "origin", cwd=wt["tree"])
+    lines, _ = finish.run(gone(wt), wt["trk"], [], "act", LATER, merged=lambda r, b: later)
+    assert not wt["tree"].exists() and lines[0].startswith("FINISHED")
+
+
+def test_no_known_default_branch_and_no_pr_keeps_the_tree(wt):
+    git("--git-dir", str(wt["repo"].parent / "remote.git"), "symbolic-ref", "HEAD", "refs/heads/none", cwd=wt["repo"])
+    lines, _ = finish.run(gone(wt), wt["trk"], [], "act", LATER, merged=never)
+    assert wt["tree"].exists() and "no default branch of origin to compare with" in lines[0]

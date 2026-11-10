@@ -287,7 +287,8 @@ solo = "claude --model '{model}' --effort {effort} -w {worktree} '/hx:hx-work {r
 close_delay_s = 600
 
 # What hx does with a worktree once the session that recorded it (`trk worktree set`) leaves
-# herdr: "act" (the default) finishes it, "report" only writes what it would do, "off" does nothing.
+# herdr: "act" (the default) finishes it, and only once its work is merged; "report" only writes
+# what it would do; "off" does nothing.
 [worktrees]
 finish = "act"
 
@@ -341,6 +342,7 @@ The installer says whether it found the file. It never writes or changes it.
 | `hx watch` | the watcher loop; the systemd service runs it. `--interval` (1 s) and `--tick` (30 s) set how often it checks the feed and how often it runs a pass anyway |
 | `hx reconcile [--dry-run]` | one pass now. With `--dry-run`, print the actions and take none |
 | `hx start <tr-id> [--dry-run] [--model M] [--effort E] [--reason TEXT]` | open a Space for a self-contained work item and start its solo session. `--effort` is one of low, medium (default), high, xhigh, max |
+| `hx finish --tree <path>` | finish one linked worktree now, by the rules of [Finishing worktrees](#finishing-worktrees) except the live-pane one, so a worker can run it on its own tree without leaving it: it is removed only when merged, clean and pushed. Prints `FINISHED <tree> [<item>]: …` (exit 0) or `KEPT <tree>: <why>` (exit 1). It needs no trk record; when one exists it uses its archive path and clears it. It acts whatever `[worktrees] finish` says |
 | `hx hold --reason TEXT [--until 2h\|ISO-time] [--by WHO] [--if-free \| --replace ID]` | hold the whole machine: launchers (`hx start` among them) refuse to start sessions, and each session hears it at its next prompt ([Holds](#holds)). For a script that holds on its own: `--if-free` holds only when no hold is live (an expired one counts as free, an unreadable file does not), `--replace ID` only when the file holds that id; either exits 4 and changes nothing otherwise. Each check and write is one step under hx's lock: never hold `hold.json.lock` yourself around separate hx calls |
 | `hx resume [--id ID]` | end the hold; each session that heard it hears RESUME once. `--id` ends it only if it is that hold (exit 4 otherwise), so a script ends only its own |
 | `hx send --pane P [--pane P2 ...] [--wait 45] TEXT` | type one line into panes by the watcher's rule: each pane gets it once its input box has been empty for 30 s; a draft, a box hx cannot see, or no quiet window within `--wait` is refused. Exit 1 if any pane was refused |
@@ -389,19 +391,24 @@ which runs nothing, and then runs `hx sidebar setup` for the keys herdr's config
 with `--no-sidebar`). Undo: `herdr plugin unlink hx`, put back the `config.toml.bak-hx-*` backup and
 run `herdr server reload-config`.
 
-**Finishing worktrees.** When a session leaves herdr (its pane closes, runs another session, or
+<a id="finishing-worktrees"></a>**Finishing worktrees.** When a session leaves herdr (its pane closes, runs another session, or
 shows none for 2 minutes) and stays gone 5 minutes, hx looks at the linked worktrees of the repos
 that session worked in. For each tree whose newest trk record (`trk where`) names that session, it:
 archives `tmp/` and every ignored file that cannot be rebuilt (`.env`, local data; not `.venv`,
 `node_modules`, or top-level build output) to the item's `effective_archive`, default
 `~/work/archive/<tree>-tmp.tgz`, never over an existing file; runs `git worktree remove` without
-`--force`, so git refuses anything written since the checks; deletes the local branch only when the
+`--force`, so git refuses anything written since the checks, and only when the tree's work is merged; deletes the local branch only when the
 tree had it checked out, all its commits are on a remote and its tip is a merged PR's head (`gh pr
-list --head`); and runs `trk worktree clear`. It keeps the tree, and writes `KEPT <tree> <item>:
-<why>` to the inbox, when the tree has uncommitted changes, untracked files outside `tmp/`, commits on
-no remote, a live pane in it, a lock, another repo, an archive over 500 MB, or no trk record, or when
+list --head`); and runs `trk worktree clear`. Merged means that after a `git fetch`, the tree's HEAD has no commit missing from its
+remote's default branch, or that a merged PR's head is at the tree's HEAD or after it (a squash merge). Any doubt (the
+fetch fails, no default branch is known, `gh` cannot answer) counts as not merged. It keeps the tree, and writes `KEPT
+<tree> <item>: <why>` to the inbox, when the tree is not merged, has uncommitted changes, untracked files outside `tmp/`,
+commits on no remote, a live pane in it, a lock that still holds, another repo, an archive over 500 MB, or no trk record, or when
 the session's pane now runs another session. Each finish writes `FINISHED <tree> <item>: …`. hx
-finishes one tree per pass and never deletes an archive. Set `[worktrees] finish = "report"` to see
+finishes one tree per pass and never deletes an archive. A lock whose reason names a pid (`git worktree lock --reason`,
+as Claude Code writes it: `(pid 123 …)`) that is not running on this host is stale: hx clears it at the remove. A lock
+with a running pid, or with no pid, keeps the tree. A worker can finish its own tree from inside it with `hx finish
+--tree .` (below). Set `[worktrees] finish = "report"` to see
 the plan without the changes; a tree once reported or kept is not looked at again.
 
 `hx start` refuses an item that is not a self-contained work item, is closed, has open children, or

@@ -12,7 +12,7 @@ import sys
 import time
 from pathlib import Path
 
-from hx import asks, drafts, herdr_config, hold, sidebar
+from hx import asks, drafts, finish, herdr_config, hold, sidebar
 from hx.config import config_path, load_config
 from hx.feed import SchemaChanged
 from hx.herdr import Herdr, HerdrError
@@ -250,6 +250,8 @@ def main(argv: list[str] | None = None) -> int:
     an.add_argument("--wait", type=_positive, default=45.0,
                     help=f"seconds to wait for the box to be empty for {drafts.QUIET_S} s (default 45)")
     an.add_argument("text")
+    fn = sub.add_parser("finish", help="finish one worktree now, from inside it: removed only when merged")
+    fn.add_argument("--tree", required=True, help="the worktree, or any folder in it (e.g. .)")
     sb = sub.add_parser("sidebar", help="herdr's Agents panel as the needs-you list")
     sb_sub = sb.add_subparsers(dest="sidebar_cmd", required=True)
     setup = sb_sub.add_parser("setup", help="set herdr's sidebar rows, width and tab bar for hx (backs up first)")
@@ -292,6 +294,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if all(r == "sent" for r in result.values()) else 1
     if args.cmd in ("hold", "resume", "held"):
         return _hold(args, state_dir() / "hold.json", time.time())
+    if args.cmd == "finish":
+        cfg = load_config(config_path())
+        done, line = finish.one(Trk(contract_dir=cfg.trk_contract), args.tree, time.time())
+        print(line)
+        return 0 if done else 1
     if args.cmd == "reconcile":
         for a in _pass(args.dry_run):
             target = getattr(a, "pane", None) or getattr(a, "person", None) or getattr(a, "ask", "")
