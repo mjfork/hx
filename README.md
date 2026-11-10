@@ -371,6 +371,9 @@ nothing during a hold and hears it when it next acts. Where no such hook is inst
 (`--no-hold-notice`, or `[hold] tell = "wake"`), the watcher instead types the hold into each live
 idle Claude session once (through the same draft guard as every wake), and RESUME into every
 session it told when the hold ends (a session away then hears it if back within an hour).
+A watcher that keeps a hold on renews it before its `until` passes, with `hx hold --replace <its id> --until 2h`: that
+replaces only its own hold, in one step. With the hold-notice hook, a renewal costs no turns. Under `tell = "wake"`,
+every renewal is a new hold and wakes each idle session again, so a renewing watcher needs the hook.
 
 **The needs-you sidebar.** herdr's Agents panel lists only the panes with a needs-you item, most
 urgent first, under the heading "needs you". Each row shows the trk ask, the pane's prompt-cache
