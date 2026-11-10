@@ -75,12 +75,14 @@ headroom_check() {
   if [[ -n ${DISPATCH_MIN_HEADROOM_MB+set} && ! $min =~ ^[0-9]{1,9}$ ]]; then
     echo "launch-guard: DISPATCH_MIN_HEADROOM_MB '$min' is not a whole number up to 9 digits; not starting $label." >&2; exit 3
   fi
-  # MB of MemAvailable + SwapFree and a fifth of MemTotal; "skip" with no swap; "bad" when a field is missing.
+  # MB of MemAvailable + SwapFree and a fifth of MemTotal ("none" without it: only the default needs it); "skip" with
+  # no swap; "bad" when a field the check reads is missing.
   read -r room def < <(awk '/^MemTotal:/ {m=$2; nm=1} /^MemAvailable:/ {a=$2; na=1} /^SwapTotal:/ {t=$2; nt=1}
     /^SwapFree:/ {f=$2; nf=1}
-    END {if (!(nm && na && nt && nf)) print "bad"; else if (t == 0) print "skip"; else print int((a+f)/1024), int(m/1024/5)}' \
+    END {if (!(na && nt && nf)) print "bad"; else if (t == 0) print "skip"; else print int((a+f)/1024), (nm ? int(m/1024/5) : "none")}' \
     "$meminfo" 2>/dev/null || echo bad) || room=bad
   min=${DISPATCH_MIN_HEADROOM_MB-$def}
+  [[ $min == none ]] && room=bad
   case $room in
     skip) ;;
     ''|bad) echo "launch-guard: cannot read headroom from $meminfo; not starting $label." >&2; exit 3 ;;

@@ -147,6 +147,8 @@ def test_a_missing_meminfo_field_refuses(guard):
                  room(guard, 34 * GIB, None, 16 * GIB, name="c"), room(guard, 34 * GIB, 16 * GIB, 16 * GIB, None, "d")):
         for r in modes(guard, info):
             assert r.returncode == 3 and "cannot read headroom" in r.stderr, info
+    no_total = room(guard, 34 * GIB, 16 * GIB, 16 * GIB, None, "e")        # only the default needs MemTotal
+    assert guard("--hold-only", "T-1", DISPATCH_MEMINFO=no_total, DISPATCH_MIN_HEADROOM_MB="12288").returncode == 0
 
 
 def test_an_unreadable_meminfo_refuses_with_one_line(guard):
