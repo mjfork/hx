@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 
+import os
 import pytest
 
 from hx.tracker import Trk, TrkError
@@ -76,12 +77,12 @@ def test_default_contract_ships_with_hx(monkeypatch):
 
 
 def test_shipped_contract_matches_the_live_trk_checkout():
-    """When trk's checkout is on this machine, the shipped copy must be current: refresh it with
-    scripts/sync-contract.sh."""
+    """When trk's checkout is on this machine ($TRK_CHECKOUT, else ~/projects/beads-alternative), the shipped
+    copy must be current: refresh it with scripts/sync-contract.sh."""
     import hx
-    live = Path.home() / "projects/beads-alternative/contract"
+    live = Path(os.environ.get("TRK_CHECKOUT") or Path.home() / "projects/beads-alternative") / "contract"
     if not live.is_dir():
-        pytest.skip("no trk checkout here")
+        pytest.skip("no trk checkout here (set TRK_CHECKOUT)")
     shipped = Path(hx.__file__).parent / "contract"
     assert {p.name: p.read_text() for p in live.glob("*.schema.json")} == \
            {p.name: p.read_text() for p in shipped.glob("*.schema.json")}
