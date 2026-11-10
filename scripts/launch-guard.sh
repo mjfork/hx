@@ -7,12 +7,12 @@
 # Exit 3: held; one reason line on stderr. Exit 2: bad usage.
 # Holds while the 1-min load is above DISPATCH_MAX_LOAD (default 2 x CPUs), the previous launch was
 # under DISPATCH_GAP_SEC (default 30) ago, MemAvailable is under DISPATCH_MIN_MEM_MB (default 16384),
-# swap is DISPATCH_MAX_SWAP_PCT (default 95) % used or more (no swap: skipped),
-# or the root disk is DISPATCH_MAX_DISK_PCT (default 95) % full or more. DISPATCH_FORCE=1 skips the
-# checks (the launch is still recorded). --check-only records nothing. DISPATCH_MEMINFO (default /proc/meminfo) is for tests.
+# headroom (MemAvailable + SwapFree) is under DISPATCH_MIN_HEADROOM_MB (default a fifth of MemTotal; no swap:
+# skipped; full swap with free memory is not pressure), or the root disk is DISPATCH_MAX_DISK_PCT (default 95) % full
+# or more. DISPATCH_FORCE=1 skips the checks (the launch is still recorded). --check-only records nothing. DISPATCH_MEMINFO (default /proc/meminfo) is for tests.
 # Machine-wide hold first: held while ~/.local/state/hx/hold.json (HERDR_HOLD_FILE) exists and its "until" is null or
 # in the future; an unreadable file counts as held. DISPATCH_FORCE does not skip it; only HERDR_HOLD_OVERRIDE=1 does.
-# --hold-only checks just the hold and swap, and records nothing (for wrappers that start sessions). Writer: hx hold / hx resume.
+# --hold-only checks just the hold and headroom, and records nothing (for wrappers that start sessions). Writer: hx hold / hx resume.
 # Why: too many sessions starting at once starve Claude Code's hook workers, and it unloads mods.
 # Callers: hx start, and any launcher that should wait its turn. Linux only (/proc, nproc, flock, GNU df).
 set -euo pipefail
@@ -20,7 +20,7 @@ set -euo pipefail
 record=1; hold_only=0
 [[ ${1:-} == --check-only ]] && { record=0; shift; }
 [[ ${1:-} == --hold-only ]] && { record=0; hold_only=1; shift; }
-[[ $# -eq 1 && -n $1 ]] || { sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+[[ $# -eq 1 && -n $1 ]] || { awk 'NR > 1 { if (!/^#/ || /^# Why:/) exit; sub(/^# ?/, ""); print }' "$0" >&2; exit 2; }
 label=$1
 
 hold_file="${HERDR_HOLD_FILE:-$HOME/.local/state/hx/hold.json}"
@@ -67,16 +67,29 @@ PY
   fi
 fi
 
-# Swap runs in --hold-only too, so launches through a wrapper are covered; it records nothing,
+# Headroom runs in --hold-only too, so launches through a wrapper are covered; it records nothing,
 # so running it twice (hx start, then a wrapper) is harmless.
-swap_check() {
-  local meminfo="${DISPATCH_MEMINFO:-/proc/meminfo}" maxswap="${DISPATCH_MAX_SWAP_PCT:-95}" swap
-  swap=$(awk '/^SwapTotal:/ {t=$2} /^SwapFree:/ {f=$2} END {if (t > 0) print int((t-f)*100/t); else print -1}' "$meminfo")
-  if (( swap >= maxswap )); then
-    echo "launch-guard: swap ${swap}% >= ${maxswap}%; not starting $label. Retry later." >&2; exit 3
+headroom_check() {
+  local meminfo="${DISPATCH_MEMINFO:-/proc/meminfo}" min="${DISPATCH_MIN_HEADROOM_MB-}" room def
+  # Only unset takes the default; empty, non-digits or over 9 digits (overflow) refuse.
+  if [[ -n ${DISPATCH_MIN_HEADROOM_MB+set} && ! $min =~ ^[0-9]{1,9}$ ]]; then
+    echo "launch-guard: DISPATCH_MIN_HEADROOM_MB '$min' is not a whole number up to 9 digits; not starting $label." >&2; exit 3
   fi
+  # MB of MemAvailable + SwapFree and a fifth of MemTotal; "skip" with no swap; "bad" when a field is missing.
+  read -r room def < <(awk '/^MemTotal:/ {m=$2; nm=1} /^MemAvailable:/ {a=$2; na=1} /^SwapTotal:/ {t=$2; nt=1}
+    /^SwapFree:/ {f=$2; nf=1}
+    END {if (!(nm && na && nt && nf)) print "bad"; else if (t == 0) print "skip"; else print int((a+f)/1024), int(m/1024/5)}' \
+    "$meminfo" 2>/dev/null || echo bad) || room=bad
+  min=${DISPATCH_MIN_HEADROOM_MB-$def}
+  case $room in
+    skip) ;;
+    ''|bad) echo "launch-guard: cannot read headroom from $meminfo; not starting $label." >&2; exit 3 ;;
+    *) if (( room < 10#$min )); then
+         echo "launch-guard: headroom ${room} MB (MemAvailable + SwapFree) is under ${min} MB; not starting $label. Retry later." >&2; exit 3
+       fi ;;
+  esac
 }
-if (( hold_only )); then [[ -z "${DISPATCH_FORCE:-}" ]] && swap_check; exit 0; fi
+if (( hold_only )); then [[ -z "${DISPATCH_FORCE:-}" ]] && headroom_check; exit 0; fi
 
 stamp="${XDG_STATE_HOME:-$HOME/.local/state}/launch-guard.last"
 mkdir -p "${stamp%/*}"
@@ -95,7 +108,7 @@ if [[ -z "${DISPATCH_FORCE:-}" ]]; then
   if (( mem < minmem )); then
     echo "launch-guard: only ${mem} MB memory available (need ${minmem}); not starting $label. Retry later." >&2; exit 3
   fi
-  swap_check
+  headroom_check
   disk=$(df --output=pcent / | tail -1 | tr -dc 0-9)
   if (( disk >= maxdisk )); then
     echo "launch-guard: root disk ${disk}% full (limit ${maxdisk}%); not starting $label. Free space first." >&2; exit 3

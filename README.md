@@ -148,7 +148,9 @@ hook `settings.json` already runs from elsewhere (its own `mem-gate.sh`, say) is
 
 - The launch guard links `scripts/launch-guard.sh` into `~/.local/bin`. `hx start` then waits while
   a machine-wide hold is on (`hx hold`), the 1-minute load is above 2 × CPUs, less than 16 GB of
-  memory is free, swap or the root disk is 95 % full, or the last launch was under 30 seconds ago.
+  memory is free, memory plus free swap (headroom) is under a fifth of the machine's memory (set
+  `DISPATCH_MIN_HEADROOM_MB` to tune it; full swap with free memory is not pressure), the root disk is
+  95 % full, or the last launch was under 30 seconds ago.
   Each limit is a `DISPATCH_*` variable in the script's header. Other launchers can call it too:
   `launch-guard.sh <label>` exits 0 (go) or 3 (held, with the reason on stderr). It refuses to
   replace a different `launch-guard.sh` unless you pass `--force`; the old one is kept as

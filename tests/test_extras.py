@@ -72,11 +72,108 @@ def test_short_memory_holds_the_launch(guard):
     assert not guard.stamp.exists()
 
 
+# Headroom: MemAvailable + SwapFree, in MB. The default is a fifth of MemTotal: 64 GiB here, so 13107 MB.
+GIB = 1024 * 1024  # kB
+DEFAULT = 64 * 1024 // 5
+
+
+def room(guard, avail_kb=None, total_kb=None, free_kb=None, mem_kb=64 * GIB, name="room"):
+    lines = [f"MemTotal: {mem_kb} kB"] if mem_kb is not None else []
+    for key, v in (("MemAvailable", avail_kb), ("SwapTotal", total_kb), ("SwapFree", free_kb)):
+        if v is not None:
+            lines.append(f"{key}: {v} kB")
+    (guard.tmp / name).write_text("\n".join(lines) + "\n")
+    return str(guard.tmp / name)
+
+
+def modes(guard, info, **env):
+    """--hold-only everywhere; the full check (it reads /proc/loadavg and uses flock) on Linux only."""
+    env = {"DISPATCH_MEMINFO": info, "DISPATCH_MIN_MEM_MB": "0", **env}
+    runs = [guard("--hold-only", "T-1", **env)]
+    if sys.platform.startswith("linux"):
+        runs.append(guard("--check-only", "T-1", **env))
+    return runs
+
+
+def test_headroom_at_the_default_passes_and_one_mb_under_refuses(guard):
+    half = DEFAULT // 2 * 1024
+    for r in modes(guard, room(guard, half, 16 * GIB, DEFAULT * 1024 - half)):
+        assert r.returncode == 0, r.stderr
+    for r in modes(guard, room(guard, half, 16 * GIB, DEFAULT * 1024 - half - 1024)):
+        assert r.returncode == 3 and f"headroom {DEFAULT - 1} MB" in r.stderr and f"under {DEFAULT} MB" in r.stderr
+
+
+def test_the_default_scales_with_the_machines_memory(guard):
+    """A 16 GiB machine with 4 GiB free passes: a fixed 12 GiB would refuse every launch on it."""
+    small = room(guard, 3 * GIB, 2 * GIB, 1 * GIB, mem_kb=16 * GIB)
+    for r in modes(guard, small):
+        assert r.returncode == 0, r.stderr
+    for r in modes(guard, room(guard, 2 * GIB, 2 * GIB, 1 * GIB, mem_kb=16 * GIB)):
+        assert r.returncode == 3 and "under 3276 MB" in r.stderr
+
+
+def test_full_swap_with_free_memory_passes(guard):
+    for r in modes(guard, room(guard, 34 * GIB, 16 * GIB, int(16 * GIB * 0.02))):
+        assert r.returncode == 0, r.stderr
+
+
+def test_no_swap_skips_the_headroom_check(guard):
+    for r in modes(guard, room(guard, 1 * GIB, 0, 0)):
+        assert r.returncode == 0, r.stderr
+
+
+def test_the_old_swap_percentage_is_ignored(guard):
+    for r in modes(guard, room(guard, 34 * GIB, 16 * GIB, 0), DISPATCH_MAX_SWAP_PCT="50"):
+        assert r.returncode == 0, r.stderr
+
+
+def test_a_headroom_threshold_is_read_as_decimal(guard):
+    info = room(guard, 5 * GIB, 16 * GIB, 1 * GIB)   # 6144 MB
+    for v, rc in (("6144", 0), ("6145", 3), ("08000", 3), ("06000", 0), ("12288", 3)):
+        assert guard("--hold-only", "T-1", DISPATCH_MEMINFO=info, DISPATCH_MIN_HEADROOM_MB=v).returncode == rc, v
+
+
+def test_a_bad_headroom_threshold_refuses(guard):
+    info = room(guard, 34 * GIB, 16 * GIB, 16 * GIB)
+    for v in ("abc", "-1", "1.5", "", " 5", "1000000000", "9223372036854775808"):
+        for r in modes(guard, info, DISPATCH_MIN_HEADROOM_MB=v):
+            assert r.returncode == 3 and "not a whole number" in r.stderr, v
+    r = guard("--hold-only", "T-1", DISPATCH_MEMINFO=info, DISPATCH_MIN_HEADROOM_MB="999999999")
+    assert r.returncode == 3 and "is under 999999999 MB" in r.stderr     # 9 digits is accepted, and compared
+
+
+def test_a_missing_meminfo_field_refuses(guard):
+    for info in (room(guard, None, 16 * GIB, 16 * GIB, name="a"), room(guard, 34 * GIB, 16 * GIB, None, name="b"),
+                 room(guard, 34 * GIB, None, 16 * GIB, name="c"), room(guard, 34 * GIB, 16 * GIB, 16 * GIB, None, "d")):
+        for r in modes(guard, info):
+            assert r.returncode == 3 and "cannot read headroom" in r.stderr, info
+
+
+def test_an_unreadable_meminfo_refuses_with_one_line(guard):
+    missing = str(guard.tmp / "missing")
+    r = guard("--hold-only", "T-1", DISPATCH_MEMINFO=missing)
+    assert r.returncode == 3
+    assert r.stderr == f"launch-guard: cannot read headroom from {missing}; not starting T-1.\n"
+
+
+def test_force_skips_the_headroom_check(guard):
+    for r in modes(guard, room(guard, 1 * GIB, 16 * GIB, 0), DISPATCH_FORCE="1"):
+        assert r.returncode == 0, r.stderr
+
+
 @linux
-def test_full_swap_holds_even_a_hold_only_check(guard):
-    full = meminfo(guard.tmp / "swap", 65536, swap_total_kb=1000, swap_free_kb=10)
-    out = guard("--hold-only", "wrapper", DISPATCH_MEMINFO=str(full))
-    assert out.returncode == 3 and "swap 99%" in out.stderr
+def test_the_min_memory_check_still_applies(guard):
+    r = guard("--check-only", "T-1", DISPATCH_MEMINFO=room(guard, 10 * GIB, 16 * GIB, 16 * GIB),
+              DISPATCH_MIN_MEM_MB="16384")
+    assert r.returncode == 3 and "memory available" in r.stderr
+
+
+def test_the_usage_prints_the_whole_header(guard):
+    r = guard()
+    assert r.returncode == 2 and r.stderr.startswith("Say whether the box")
+    assert "--hold-only checks just the hold and headroom, and records nothing (for wrappers that start sessions). " \
+           "Writer: hx hold / hx resume." in r.stderr
+    assert "Why: too many sessions" not in r.stderr
 
 
 def test_a_machine_wide_hold_holds_and_force_does_not_skip_it(guard):
