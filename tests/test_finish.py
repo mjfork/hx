@@ -12,7 +12,7 @@ from hx import finish
 from hx.config import load_config
 from hx.herdr import Pane, parse_panes
 from hx.reconcile import reconcile
-from hx.state import State
+from hx.state import State, load
 from hx.tracker import Trk, TrkError
 from tests.conftest import FakeHerdr
 
@@ -518,3 +518,120 @@ def test_no_known_default_branch_and_no_pr_keeps_the_tree(wt):
     git("--git-dir", str(wt["repo"].parent / "remote.git"), "symbolic-ref", "HEAD", "refs/heads/none", cwd=wt["repo"])
     lines, _ = finish.run(gone(wt), wt["trk"], [], "act", LATER, merged=never)
     assert wt["tree"].exists() and "no default branch of origin to compare with" in lines[0]
+
+
+# UP-0046: side trees (verify, judge, probe), recorded by `hx tree open` and finished when their session leaves.
+
+from hx import trees  # noqa: E402
+
+
+@pytest.fixture
+def side(wt, tmp_path):
+    """A verify tree for the item, opened by session s1 at origin's default branch."""
+    state_path = tmp_path / "state.json"
+    path = trees.open_tree(wt["trk"], state_path, wt["item"], "verify", "s1", str(wt["repo"]), now=NOW)
+    return {"path": Path(path), "state_path": state_path}
+
+
+def leave(state_path, before={"s1": "w1:p1"}):
+    s = load(state_path)
+    finish.queue(s, dict(before), LATER - finish.DELAY_S)
+    return s
+
+
+def test_a_side_tree_opens_detached_at_the_default_branch_and_is_recorded(wt, side, home):
+    assert side["path"] == (home / "work/trees/repo" / f"{wt['item']}-verify").resolve()
+    assert git("rev-parse", "HEAD", cwd=side["path"]) == git("rev-parse", "origin/main", cwd=wt["repo"])
+    assert git("branch", "--show-current", cwd=side["path"]).strip() == ""
+    rec = load(side["state_path"]).trees[str(side["path"])]
+    assert rec == {"item": wt["item"], "session": "s1", "purpose": "verify", "repo": str(wt["repo"].resolve()),
+                   "branch": "main", "opened": finish._iso(NOW)}
+
+
+def test_a_second_side_tree_gets_its_own_folder(wt, side):
+    again = trees.open_tree(wt["trk"], side["state_path"], wt["item"], "verify", "s1", str(wt["repo"]))
+    assert again == f"{side['path']}-2" and len(load(side["state_path"]).trees) == 2
+
+
+def test_a_side_tree_is_finished_when_its_session_leaves(wt, side, sh):
+    s = leave(side["state_path"])
+    lines, errors = finish.run(s, wt["trk"], [], "act", LATER, merged=never)
+    line = next(x for x in lines if str(side["path"]) in x)
+    assert errors == [] and not side["path"].exists() and line.startswith(f"FINISHED  {side['path']}  {wt['item']}")
+    assert s.trees == {}
+    assert sh("show", wt["item"])["item"]["worktree"]["path"] == str(wt["tree"].resolve())   # its own record stays
+
+
+def test_report_mode_reports_a_side_tree(wt, side):
+    s = leave(side["state_path"])
+    lines, _ = finish.run(s, wt["trk"], [], "report", LATER, merged=never)
+    assert side["path"].exists() and any(x.startswith(f"WOULD FINISH  {side['path']}") for x in lines)
+
+
+def test_a_side_tree_with_uncommitted_work_is_kept(wt, side):
+    (side["path"] / ".gitignore").write_text("changed\n")
+    lines, _ = finish.run(leave(side["state_path"]), wt["trk"], [], "act", LATER, merged=never)
+    assert side["path"].exists() and any(str(side["path"]) in x and "uncommitted changes" in x for x in lines)
+
+
+def test_a_side_tree_with_unpushed_commits_is_kept(wt, side):
+    (side["path"] / "probe.txt").write_text("x\n")
+    git("add", "probe.txt", cwd=side["path"])
+    git("commit", "-q", "-m", "probe", cwd=side["path"])
+    lines, _ = finish.run(leave(side["state_path"]), wt["trk"], [], "act", LATER, merged=never)
+    assert side["path"].exists() and any(str(side["path"]) in x and "on no remote" in x for x in lines)
+
+
+def test_a_session_with_only_side_trees_is_a_candidate(wt, side):
+    s = load(side["state_path"])
+    assert s.places == {}
+    finish.queue(s, {"s1": "w1:p1"}, NOW)
+    assert s.finish["s1"]["paths"] == [str(side["path"])]
+
+
+def test_another_sessions_side_tree_is_left_alone(wt, side):
+    s = load(side["state_path"])
+    s.trees[str(side["path"])]["session"] = "s9"
+    finish.queue(s, {"s1": "w1:p1"}, NOW)
+    s.finish["s1"] = {"paths": [str(side["path"])], "since": NOW}
+    lines, _ = finish.run(s, wt["trk"], [], "act", LATER, merged=never)
+    assert side["path"].exists() and not any(str(side["path"]) in x for x in lines)
+
+
+def test_a_side_tree_removed_by_hand_drops_its_record(wt, side):
+    git("worktree", "remove", str(side["path"]), cwd=wt["repo"])
+    s = load(side["state_path"])
+    finish.run(s, wt["trk"], [], "act", LATER, merged=never)
+    assert s.trees == {}
+
+
+def test_opening_a_side_tree_refuses_bad_input(wt, tmp_path):
+    sp = tmp_path / "s.json"
+    for kw, why in (({"purpose": "build"}, "--purpose must be one of"), ({"session": ""}, "no session"),
+                    ({"item": "x y"}, "is not a trk item id")):
+        args = {"item": wt["item"], "purpose": "verify", "session": "s1", **kw}
+        with pytest.raises(trees.TreeError, match=why):
+            trees.open_tree(wt["trk"], sp, args["item"], args["purpose"], args["session"], str(wt["repo"]))
+    with pytest.raises(TrkError):
+        trees.open_tree(wt["trk"], sp, "tr-nope0", "verify", "s1", str(wt["repo"]))
+    assert not sp.exists()
+
+
+def test_hx_tree_open_prints_the_path(wt, monkeypatch, capsys, tmp_path):
+    from hx.cli import main
+    monkeypatch.setenv("HX_STATE_DIR", str(tmp_path / "st"))
+    monkeypatch.setattr("hx.cli.Trk", lambda **k: wt["trk"])
+    assert main(["tree", "open", wt["item"], "--purpose", "judge", "--repo", str(wt["tree"]), "--at", "feat",
+                 "--session", "s1"]) == 0
+    path = capsys.readouterr().out.strip()
+    assert path.endswith(f"{wt['item']}-judge") and Path(path).is_dir()
+
+
+def test_a_side_tree_at_a_pr_branch_counts_a_squash_merge_of_it(wt, tmp_path):
+    head = ahead(wt)                                   # feat has a commit main never gets: a squash merge
+    sp = tmp_path / "state.json"
+    path = Path(trees.open_tree(wt["trk"], sp, wt["item"], "verify", "s1", str(wt["repo"]), at="origin/feat"))
+    assert load(sp).trees[str(path)]["branch"] == "feat"
+    lines, _ = finish.run(leave(sp), wt["trk"], [], "act", LATER, merged=lambda r, b: head if b == "feat" else None)
+    assert not path.exists() and any(x.startswith(f"FINISHED  {path}") for x in lines)
+    assert "feat" in git("branch", "--list", "feat", cwd=wt["repo"])     # a side tree never deletes a branch

@@ -8,7 +8,8 @@ fetch, no default branch, no gh) keeps the tree. A tree is also kept, and report
 uncommitted changes, untracked files outside tmp/, commits on no remote, a live pane in it, a lock
 that is not stale (a lock whose reason names a pid that is not running on this host is cleared), belongs
 to another repo, its session's pane now runs another session, its archive would pass MAX_BYTES, or no
-trk item records it with this session. One tree is finished per pass, so the pass is never held for long.
+trk item records it with this session. A side tree (`hx tree open`, trees.py) is finished the same way when the
+session that opened it leaves; its record is hx's own, so no trk record is cleared. One tree is finished per pass, so the pass is never held for long.
 `hx finish --tree <path>` finishes one tree on request, under the same rules, from inside it.
 """
 import json
@@ -46,6 +47,7 @@ class Tree:
     branch: str | None
     repo: str
     archive: str          # the expanded destination
+    side: bool = False    # a side tree (trees.py): recorded by hx, not trk
 
 
 def _git(*args: str, cwd: str) -> str:
@@ -79,8 +81,10 @@ def remember(state, panes) -> None:
 def queue(state, before: dict, now: float) -> None:
     """Sessions in the last pass's herdr snapshot and not in this one become candidates."""
     for session in set(before) - set(state.seen):
-        if state.places.get(session):
-            state.finish[session] = {"paths": state.places[session], "since": now, "pane": before[session]}
+        side = [p for p, r in state.trees.items() if r.get("session") == session]
+        if state.places.get(session) or side:
+            state.finish[session] = {"paths": list(dict.fromkeys(state.places.get(session, []) + side)), "since": now,
+                                     "pane": before[session]}
     for session in list(state.places):
         if session not in state.seen:
             state.places.pop(session)
@@ -270,7 +274,7 @@ def _drop(t: Tree, files: list[str]) -> None:
 def _delete_branch(t: Tree, rec: dict, merged) -> str:
     """Delete the branch only when the tree had it checked out, every commit of it is on a remote, and
     its tip is the merged PR's head or behind it."""
-    if not t.branch:
+    if not t.branch or t.side:          # a side tree is detached: it never had the branch checked out
         return ""
     if rec.get("branch") != f"refs/heads/{t.branch}":
         return f"kept branch {t.branch} (not checked out in the tree)"
@@ -310,7 +314,7 @@ def finish(t: Tree, files: list[str], rec: dict, trk, merged, now: float) -> str
     if note:
         parts.append(note)
     try:
-        if t.item:
+        if t.item and not t.side:
             trk.worktree_clear(t.item)
     except TrkError as e:
         parts.append(f"trk record not cleared: {e}")
@@ -348,8 +352,13 @@ def one(trk, path: str, now: float, merged=None) -> tuple[bool, str]:
 OTHER = "other"     # _tree: a record exists, by another session
 
 
-def _tree(trk, path: str, session: str):
-    """The tree's newest trk record if this session made it; OTHER if another did; None if none."""
+def _tree(trk, path: str, session: str, side: dict | None = None):
+    """The tree's side-tree record or else its newest trk record, if this session made it; OTHER if another did;
+    None if none."""
+    if side:
+        if side.get("session") != session:
+            return OTHER
+        return Tree(path, side.get("item"), side.get("branch"), side.get("repo") or path, expand(None, path), side=True)
     w = trk.where(path)
     if w is None:
         return None
@@ -365,6 +374,8 @@ def run(state, trk, panes, mode: str, now: float, merged=None) -> tuple[list[str
     """One pass over the candidates. Returns (inbox lines, errors for watch.log)."""
     merged = merged or gh_merged
     lines, errors = [], []
+    for path in [p for p in state.trees if not os.path.lexists(p)]:      # removed some other way
+        state.trees.pop(path)
     if mode == "off":
         state.finish.clear()
         return lines, errors
@@ -389,7 +400,7 @@ def run(state, trk, panes, mode: str, now: float, merged=None) -> tuple[list[str
                 failed = True                 # the next pass takes the rest
                 break
             try:
-                t = _tree(trk, path, session)
+                t = _tree(trk, path, session, state.trees.get(path))
                 if t is OTHER:
                     state.done[key] = _iso(now)
                     continue
@@ -413,6 +424,7 @@ def run(state, trk, panes, mode: str, now: float, merged=None) -> tuple[list[str
                     else:
                         acted = True
                         lines.append(f"FINISHED  {t.path}  {t.item}: {finish(t, files, rec, trk, merged, now)}")
+                        state.trees.pop(t.path, None)
                 except Keep as k:
                     lines.append(f"KEPT  {t.path}  {t.item}: {k}; finish it by hand")
                 state.done[key] = _iso(now)

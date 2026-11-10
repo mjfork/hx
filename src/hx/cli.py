@@ -12,7 +12,7 @@ import sys
 import time
 from pathlib import Path
 
-from hx import asks, drafts, finish, herdr_config, hold, sidebar
+from hx import asks, drafts, finish, herdr_config, hold, sidebar, trees
 from hx.config import config_path, load_config
 from hx.feed import SchemaChanged
 from hx.herdr import Herdr, HerdrError
@@ -252,6 +252,16 @@ def main(argv: list[str] | None = None) -> int:
     an.add_argument("text")
     fn = sub.add_parser("finish", help="finish one worktree now, from inside it: removed only when merged")
     fn.add_argument("--tree", required=True, help="the worktree, or any folder in it (e.g. .)")
+    tr = sub.add_parser("tree", help="side trees: a verify, judge or probe tree, finished when its session leaves")
+    tr_sub = tr.add_subparsers(dest="tree_cmd", required=True)
+    to = tr_sub.add_parser("open", help="add a detached worktree for an item and record it; prints its path")
+    to.add_argument("item")
+    to.add_argument("--purpose", required=True, choices=trees.PURPOSES)
+    to.add_argument("--at", help="the commit or ref to check out (default: origin's default branch, fetched now)")
+    to.add_argument("--repo", default=".", help="the repo, or any folder in it (default: .)")
+    to.add_argument("--path", help=f"where to put it (default: {trees.ROOT}/<repo>/<item>-<purpose>)")
+    to.add_argument("--session", default=os.environ.get("TRK_SESSION", ""),
+                    help="the session whose leaving finishes it (default: $TRK_SESSION)")
     sb = sub.add_parser("sidebar", help="herdr's Agents panel as the needs-you list")
     sb_sub = sb.add_subparsers(dest="sidebar_cmd", required=True)
     setup = sb_sub.add_parser("setup", help="set herdr's sidebar rows, width and tab bar for hx (backs up first)")
@@ -294,6 +304,15 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if all(r == "sent" for r in result.values()) else 1
     if args.cmd in ("hold", "resume", "held"):
         return _hold(args, state_dir() / "hold.json", time.time())
+    if args.cmd == "tree":
+        cfg = load_config(config_path())
+        try:
+            print(trees.open_tree(Trk(contract_dir=cfg.trk_contract), state_dir() / "state.json", args.item,
+                                  args.purpose, args.session, args.repo, at=args.at, path=args.path))
+        except (trees.TreeError, TrkError) as e:
+            print(f"hx tree open: {e}", file=sys.stderr)
+            return 1
+        return 0
     if args.cmd == "finish":
         cfg = load_config(config_path())
         done, line = finish.one(Trk(contract_dir=cfg.trk_contract), args.tree, time.time())

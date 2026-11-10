@@ -37,6 +37,7 @@ class State:
     sidebar: list[str] = field(default_factory=list)          # panes shown in the needs-you panel last pass (sidebar.py)
     places: dict[str, list] = field(default_factory=dict)     # live session -> folders its pane works in (finish.py)
     finish: dict[str, dict] = field(default_factory=dict)     # gone session -> {paths, since}: trees to finish (finish.py)
+    trees: dict[str, dict] = field(default_factory=dict)      # side tree path -> {item, session, purpose, repo, branch, opened} (trees.py)
     hold: dict | None = None                                  # the machine-wide hold hx last saw (hold.py)
     turns: dict[str, dict] = field(default_factory=dict)      # live session -> {status, n turns ended} (done.py)
     finished: list[dict] = field(default_factory=list)        # [done] lines still owed to drivers (done.py)
