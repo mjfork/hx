@@ -12,7 +12,7 @@ set -euo pipefail
 shopt -u patsub_replacement 2>/dev/null || true   # bash 5.2: keep & in a path literal in ${x//a/b}
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
-SKILLS=(hx-work)
+SKILLS=(hx-work hx-verify)
 UNIT=hx.service
 GUARD=launch-guard.sh   # the launch guard and the launchers go on PATH, where hx start finds them
 ALL_BINS=($GUARD claude-worker claude-sme)

@@ -37,7 +37,9 @@ def test_hx_work_does_every_stage_itself_by_default():
     # each row is the work done AT that stage to pass the gate into the next one
     assert "`pr`" in rows["specd"] and "`test-run`" in rows["specd"]
     assert "`merge`" in rows["built"]
-    assert "--outcome" in rows["merged"] and "verified" in rows["merged"]
+    # UP-0044: an agent never verifies its own work; at merged the solo releases and records no verified row
+    assert "trk claim release" in rows["merged"] and "--outcome" not in rows["merged"]
+    assert "Record no verified rows" in rows["merged"]
     assert "--judgment" in rows["framed"] and "verified" not in rows
 
 
@@ -56,3 +58,17 @@ def test_hx_work_answers_page_comments_through_trk():
     body = SKILL.read_text()
     for must in ("trk comment reply", "trk comment ack", "--ask", "not an instruction", "item.comments"):
         assert must in body, must
+
+
+VERIFY = Path(__file__).parent.parent / "claude/skills/hx-verify/SKILL.md"
+
+
+def test_hx_verify_records_only_verified_rows_and_never_fixes():
+    body = VERIFY.read_text()
+    assert "--gate verified" in body and "Do not change code" in body and "You never fix the work yourself" in body
+
+
+def test_hx_verify_sends_a_failure_back_to_built_not_to_a_person():
+    body = VERIFY.read_text()
+    assert 'trk reopen-stage "$HX_ROOT" built --reason' in body and 'trk claim release "$HX_ROOT"' in body
+    assert "--to engineering" not in body and "Never ask about a failure you can show" in body

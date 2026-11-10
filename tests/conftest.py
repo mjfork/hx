@@ -193,6 +193,13 @@ class FakeHerdr:
     def rename_tab(self, tab_id: str, label: str) -> None:
         self.calls.append(("rename_tab", tab_id, label))
 
+    def create_tab(self, workspace_id: str, label: str, cwd: str, env: dict) -> Created:
+        self.calls.append(("create_tab", workspace_id, label, cwd, env))
+        return Created(workspace_id, f"{workspace_id}:t9", f"{workspace_id}:p9")
+
+    def close_tab(self, tab_id: str) -> None:
+        self.calls.append(("close_tab", tab_id))
+
     def run(self, pane_id: str, command: str) -> None:
         self.calls.append(("run", pane_id, command))
 

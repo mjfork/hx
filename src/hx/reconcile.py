@@ -10,12 +10,17 @@ from hx import done, drafts, finish, hold, needs_you, plugin, sidebar
 from hx.comments import Log, comments_owed, route_comments
 from hx.config import Config, load_config
 from hx.feed import FeedResult, advance
+from hx.herdr import HerdrError
 from hx.replies import replies_owed, route_replies
 from hx.routing import Clear, Notify, Wake, route, still_pending
-from hx.spaces import Close, MapRow, Note, Release, Report, Snapshot, decide, iso, root_of
+from hx.spaces import Close, MapRow, Note, Release, Report, Snapshot, Launch, decide, iso, root_of
+from hx.start import checkout, run_guard
 from hx.showcache import ShowCache
 from hx.state import load, locked, save
 from hx.tracker import Trk, TrkError
+
+guard = run_guard          # tests replace it
+_held_until: dict[str, float] = {}     # Launch key -> when to ask the launch guard again
 
 REPLY_FRESH_S = 600     # an ask.replied row older than this when first read is history (hx was down)
 
@@ -136,6 +141,29 @@ def _act_space(e, herdr, trk: Trk, inbox: Path, sessions_log: Path, state, now: 
         herdr.close_space(e.workspace)
         with inbox.open("a") as f:
             f.write(f"{iso(now)}  CLOSED  {e.root}  Space {e.workspace}\n")
+    elif isinstance(e, Launch):
+        if now < _held_until.get(e.key, 0):
+            return                                     # held a minute ago: try again later, quietly
+        repo = checkout(trk.show(e.root)["item"].get("repos") or [])
+        if repo is None:
+            raise RuntimeError(f"{e.root} names no repo checkout to work in")
+        held = guard(e.root, False)
+        if held:
+            _held_until[e.key] = now + 60              # not done: a later pass starts it
+            return
+        c = herdr.create_tab(e.workspace, e.tab, repo, e.env)
+        try:
+            herdr.run(c.pane_id, e.command)
+        except HerdrError:
+            try:
+                herdr.close_tab(c.tab_id)              # so the retry makes the only tab
+            except HerdrError:
+                pass
+            raise
+        what = ("merged and released: a fresh session verifies it" if e.tab == "verify"
+                else "failed its verification: a fresh solo session fixes it")
+        with inbox.open("a") as f:
+            f.write(f"{iso(now)}  {e.tab.upper()}  {e.root}  {what} in Space {e.workspace}, tab {e.tab}\n")
     elif isinstance(e, Release):
         trk.release(e.session)
         with inbox.open("a") as f:

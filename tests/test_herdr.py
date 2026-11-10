@@ -69,3 +69,24 @@ def test_report_and_clear_tokens(tmp_path):
     assert lines[0] == "--session default workspace report-metadata w1 --source hx --ttl-ms 1800000 --token hx=tr-1 · built · 1w"
     assert lines[1] == "--session default workspace report-metadata w1 --source hx --ttl-ms 1800000 --clear-token hx"
     assert lines[2] == "--session default pane report-metadata w1:p2 --source hx --ttl-ms 1800000 --clear-token hx_sub"
+
+
+def test_create_tab_finds_the_new_tabs_pane():
+    """herdr's tab_created reply names the tab only: its one pane comes from the pane list."""
+    import json
+
+    class H(Herdr):
+        def __init__(self):
+            super().__init__("herdr")
+            self.args = []
+
+        def _run(self, *args):
+            self.args.append(args)
+            return json.dumps({"result": {"type": "tab_created", "tab": {"tab_id": "w1:t2", "workspace_id": "w1"}}})
+
+        def panes(self):
+            return [Pane("w1:p1", "w1", "s1", "idle", "/", "w1:t1"), Pane("w1:p7", "w1", None, "unknown", "/", "w1:t2")]
+    h = H()
+    assert h.create_tab("w1", "verify", "/repo", {"HX_ROLE": "verify"}) == Created("w1", "w1:t2", "w1:p7")
+    assert h.args == [("tab", "create", "--workspace", "w1", "--no-focus", "--label", "verify", "--cwd", "/repo",
+                       "--env", "HX_ROLE=verify")]

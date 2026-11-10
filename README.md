@@ -24,8 +24,10 @@ herdr holds the Claude Code sessions. hx is a small background watcher in betwee
   session that claims the item (or its nearest claimed ancestor, or the root's Space). When no
   pane can hear it, and for comments on a Needs-you page, hx writes it to the console inbox.
 - **One herdr Space per piece of work.** `hx start <tr-id>` opens a Space for a trk work item and
-  starts a Claude session in it that takes the item through trk's stage gates. hx labels the
-  Space in the herdr sidebar and closes it 10 minutes after the item closes.
+  starts a Claude session in it that takes the item through trk's stage gates to Merged. An agent
+  never verifies its own work, so once that session releases the merged item, hx starts a fresh
+  session in a `verify` tab that checks each criterion and closes it. hx labels the Space in the
+  herdr sidebar and closes it 10 minutes after the item closes.
 - **No polling and no tokens.** The watcher wakes on trk's change feed and herdr's state. Routine
   operation runs no model.
 
@@ -117,15 +119,15 @@ The installer:
    optional tools it found.
 2. Installs the `hx` command with `uv tool install --editable`, so a `git pull` in the checkout
    upgrades hx.
-3. Installs the hx Claude Code plugin, `hx@hx`: the hx-work skill and hx's hooks (below). This
+3. Installs the hx Claude Code plugin, `hx@hx`: the hx-work and hx-verify skills and hx's hooks (below). This
    checkout is its marketplace (`.claude-plugin/marketplace.json`, the plugin in `claude/`), added with
    `claude plugin marketplace add`. Claude Code copies the plugin into its cache at install; each
    rerun of the installer installs it again when that copy is from another commit, so the plugin is
-   the commit the installer last ran at. The skill is then `/hx:hx-work`. Earlier installs' entries in
+   the commit the installer last ran at. The skills are then `/hx:hx-work` and `/hx:hx-verify`. Earlier installs' entries in
    `settings.json` and their skill link are removed, and nothing else there. If a `claude plugin`
    step fails, or with `--no-claude-plugin`, the installer does what it did before the plugin: it
-   links the `hx-work` skill into `~/.claude/skills/` (as `/hx-work`; it refuses to replace a
-   different skill of that name unless you pass `--force`, and keeps the old one as
+   links the `hx-work` and `hx-verify` skills into `~/.claude/skills/` (as `/hx-work` and `/hx-verify`; it refuses to
+   replace a different skill of the same name unless you pass `--force`, and keeps the old one as
    `~/.local/share/hx-skill-backups/hx-work.<time>`, outside the skills folder so it never loads as a
    skill) and adds the hooks to `~/.claude/settings.json`.
 4. Writes `~/.config/hx/config.toml` if there is none. Asks go to your user name; use
@@ -245,7 +247,17 @@ found, run `uv tool update-shell` and open a new shell.
 
    hx opens a herdr Space named after the item, starts Claude in a new worktree of the repo with
    `/hx:hx-work tr-abc12` (`/hx-work` where the skill is not from the plugin), and records the binding. The session claims the item and works it through
-   `framed → specd → built → merged → verified`.
+   `framed → specd → built → merged`, then releases it. The watcher then starts a fresh session with
+   `/hx:hx-verify tr-abc12` in a new `verify` tab of the Space. That session built nothing, so trk
+   counts its verified rows. It checks the merged code against each criterion. If they all pass, it
+   closes the item. If one fails, it sends the item back to built (`trk reopen-stage`, with the
+   failing evidence as the reason), and the watcher starts a fresh solo session in a `rebuild` tab to
+   fix it, merge it and be verified afresh. After two failed verifications the inbox gets `STUCK
+   <item>` and nothing more starts. It asks a person only when a criterion itself is ambiguous. A
+   round starts only after a session has claimed the item since the last one, so a session that
+   never claims starts nothing more, and after 10 minutes the inbox says `NOT CLAIMED <item>`. A
+   session that claimed it and let go without moving it on gets `LEFT <item>`.
+   While the machine is held, a round waits and asks the launch guard again each minute.
 
 4. When the session needs you, it opens a trk ask. You see it in the console inbox
    (`~/.local/state/hx/inbox.log`; `tail -f` it in a herdr pane) and in the needs-you
@@ -278,11 +290,13 @@ channels = ["console"]
 # The model each role runs (default claude-sonnet-5-5). An opus model needs `hx start --reason`.
 [models]
 solo = "claude-sonnet-5-5"
+verify = "claude-sonnet-5-5"
 
 # The shell command that starts each role. {model}, {effort}, {worktree} and {root} are filled in.
 # Name the skill as this box has it: /hx:hx-work from the hx plugin, /hx-work without it.
 [commands]
 solo = "claude --model '{model}' --effort {effort} -w {worktree} '/hx:hx-work {root}'"
+verify = "claude --model '{model}' --effort {effort} -w {worktree} '/hx:hx-verify {root}'"
 
 # Seconds a Space stays open after its root closes and its pane is idle.
 [spaces]
@@ -509,7 +523,8 @@ The tests need `trk` on PATH. The design, its amendments and the implementation 
 |---|---|
 | `src/hx/` | the package: `cli` (commands), `reconcile` (one pass), `routing`, `replies`, `spaces` (pure decisions), `feed`, `tracker`, `herdr`, `channels`, `state`, `start` |
 | `src/hx/contract/` | the copy of trk's JSON contract that hx checks replies against |
-| `claude/skills/hx-work/` | the skill a solo session runs |
+| `claude/skills/hx-work/` | the skill a solo session runs, to Merged |
+| `claude/skills/hx-verify/` | the skill the fresh verify session runs, from Merged to closed |
 | `systemd/`, `launchd/` | the service templates the installer fills in (Linux, macOS) |
 | `install.sh` | install, uninstall, make-bundle |
 | `hatch_build.py` | the build hook that writes the checkout's commit into the wheel, for `hx --version` after a `--no-editable` install |

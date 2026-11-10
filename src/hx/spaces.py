@@ -1,5 +1,6 @@
 """Which Space belongs to which root, what the sidebar says, which claims to release, and the
 session map (spec Section 2 and the 2026-10-12 amendments). Pure: snapshots in, a plan out."""
+import calendar
 import time
 from dataclasses import dataclass, field
 
@@ -9,6 +10,8 @@ BUSY = ("working", "blocked")
 REFRESH_S = 600     # herdr forgets tokens when it restarts: re-report at least this often
 ABSENT_S = 120      # a pane that still exists but shows no session releases its claims after this
 MISSING_S = 60      # a workspace missing from the list is gone only after this
+MAX_VERIFIES = 2    # a solo root that fails this many fresh verifications waits for a person
+CLAIM_WAIT_S = 600  # a session hx started for a round that has not claimed the root by then is reported
 
 
 @dataclass(frozen=True)
@@ -24,6 +27,19 @@ class Close:
     key: str
     root: str
     workspace: str
+
+
+@dataclass(frozen=True)
+class Launch:
+    """Start a session in a new tab of a solo root's Space (upstream ask UP-0044). An agent never verifies its own
+    work: once the solo session has merged and released the root, a fresh `verify` session checks it. A failed
+    check sends the root back to built (`trk reopen-stage`), and a fresh solo session (`rebuild`) fixes it."""
+    key: str
+    root: str
+    workspace: str
+    tab: str             # "verify" or "rebuild"
+    command: str
+    env: dict
 
 
 @dataclass(frozen=True)
@@ -102,6 +118,55 @@ def _gone(root: str, b: dict, live_ws: dict, snap: Snapshot, state, effects: lis
     return True
 
 
+def _epoch(t: str) -> float:
+    return calendar.timegm(time.strptime(t, "%Y-%m-%dT%H:%M:%SZ"))
+
+
+def _verify_round(root: str, b: dict, stage: str | None, state, cfg, now: float) -> list:
+    """For an unclaimed open solo root whose panes are all quiet: a fresh verify session once it is merged, a fresh
+    solo session once a verify session sent it back, and a note once it has failed MAX_VERIFIES verifications.
+    The done keys count the rounds, per binding. A round starts only after a session has claimed the root since
+    the last one started (`claimed_at`), so a solo that has not claimed yet, or a session hx started that never
+    claimed, starts nothing: the second is reported once after CLAIM_WAIT_S. One that claimed and let go without
+    moving the stage (a verifier still at merged, a rebuild not merged again) is reported once, and starts nothing."""
+    tag = f"{root}:{b['opened_at']}"
+    mine = {k: v for k, v in state.done.items() if k.startswith((f"verify:{tag}:", f"rebuild:{tag}:"))}
+    verifies = sum(1 for k in mine if k.startswith("verify:"))
+    rebuilds = len(mine) - verifies
+    if mine:
+        last = f"rebuild:{tag}:{rebuilds}" if rebuilds == verifies else f"verify:{tag}:{verifies}"   # rounds alternate
+        at = mine[last]
+        if not b.get("claimed_at") or b["claimed_at"] <= _epoch(at):
+            key = f"unclaimed:{last}"
+            if now - _epoch(at) >= CLAIM_WAIT_S and key not in state.done:
+                return [Note(key, f"NOT CLAIMED  {root}  the {last.split(':')[0]} session hx started at {at} has not "
+                                  f"claimed it; look at its tab in Space {b['workspace']}")]
+            return []
+        if (last.startswith("verify:") and stage == "merged") or (last.startswith("rebuild:") and stage != "merged"):
+            key = f"left:{last}"                    # it claimed, then let go without moving the stage
+            return [] if key in state.done else [Note(key, f"LEFT  {root}  the {last.split(':')[0]} session hx started "
+                                                           f"at {at} claimed it and left it at {stage}; look at its "
+                                                           f"tab in Space {b['workspace']}")]
+    elif not b.get("claimed_at"):
+        return []
+    if stage == "merged" and verifies == rebuilds:
+        n = verifies + 1
+        return [Launch(f"verify:{tag}:{n}", root, b["workspace"], "verify", cfg.commands["verify"].format(
+            model=cfg.models["verify"], effort="medium",
+            worktree=f"{root}-verify{n}".lower(), root=root), {"HX_ROLE": "verify", "HX_ROOT": root})]
+    if stage != "merged" and verifies > rebuilds:          # the verify session reopened it: it failed
+        if verifies >= MAX_VERIFIES:
+            key = f"stuck:{tag}"
+            return [] if key in state.done else [Note(key, f"STUCK  {root}  failed {verifies} fresh verifications; "
+                                                           f"it waits at {stage} for a person: trk show {root}")]
+        n = rebuilds + 1
+        return [Launch(f"rebuild:{tag}:{n}", root, b["workspace"], "rebuild", cfg.commands["solo"].format(
+            model=(b.get("launch") or {}).get("model") or cfg.models["solo"],
+            effort=(b.get("launch") or {}).get("effort") or "medium", worktree=f"{root}-fix{n}".lower(), root=root),
+            {"HX_ROLE": "solo", "HX_ROOT": root, "HX_REBUILD": str(n)})]
+    return []
+
+
 def decide(snap: Snapshot, state, cfg) -> Plan:
     by_session = {p.session: p for p in snap.panes if p.session}
     by_pane = {p.pane_id: p for p in snap.panes}
@@ -154,6 +219,10 @@ def decide(snap: Snapshot, state, cfg) -> Plan:
         elif not tab1:
             b["orchestrator"] = _root_orchestrator(root, by_root.get(root, []), by_session,
                                                    b["workspace"]) or b["orchestrator"]
+        if by_root.get(root):
+            b["claimed_at"] = snap.now
+        elif b.get("role") == "solo" and not closed and not any(p.status in BUSY for p in ws_panes):
+            effects += _verify_round(root, b, snap.items[root].get("stage"), state, cfg, snap.now)
         shared = any(o != root and ob["workspace"] == b["workspace"] for o, ob in bindings.items())
         held = any(p.status in BUSY or p.session in claimants for p in ws_panes)
         if not closed or held or shared:

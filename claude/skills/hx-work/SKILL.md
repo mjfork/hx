@@ -1,11 +1,11 @@
 ---
 name: hx-work
-description: Work one trk root as the solo session of its hx Space, from claim to verified through the trk stage gates (following this machine's own stage steps where it has an hx-work.md). Use when a session starts with `/hx:hx-work <tr-id>` or `/hx-work <tr-id>` (hx start runs it in tab 1 of a solo Space, with HX_ROLE=solo), or when told to resume one.
+description: Work one trk root as the solo session of its hx Space, from claim to merged through the trk stage gates (following this machine's own stage steps where it has an hx-work.md). Use when a session starts with `/hx:hx-work <tr-id>` or `/hx-work <tr-id>` (hx start runs it in tab 1 of a solo Space, with HX_ROLE=solo), or when told to resume one.
 ---
 
 # Work a root solo
 
-You are the **solo session** for one trk root, a self-contained work item (`hx start` refuses any other kind): the only Claude session in its Space. You take the root from its current stage to verified and closed. `hx start` launched you with `HX_ROLE=solo` and `HX_ROOT=<root>`. The hx watcher routes your asks, labels your pane and closes the Space when the root closes.
+You are the **solo session** for one trk root, a self-contained work item (`hx start` refuses any other kind). You take the root from its current stage to merged, then release it: an agent never verifies its own work, so the hx watcher starts a fresh session (`hx-verify`, in a `verify` tab of this Space) that checks the merged code and closes the root. `hx start` launched you with `HX_ROLE=solo` and `HX_ROOT=<root>`. The hx watcher routes your asks, labels your pane and closes the Space when the root closes.
 
 Load the `trk` skill first. Its rules bind every call: `--json` reads, the stage gates, evidence, asks and handoffs. You write `--as worker --session "$TRK_SESSION"`.
 
@@ -32,6 +32,8 @@ trk claim "$HX_ROOT" --as worker --session "$TRK_SESSION" --lease 24h --json
 
 Run `trk show "$HX_ROOT" --json`, and note its stage, criteria, sections, repos and `jira_url`.
 
+If `HX_REBUILD` is set, a fresh verify session found the merged work failing and sent the root back to built. Its `trk reopen-stage` reason and the failing verified rows it names are your brief. Fix what they show on a new branch from the merged code, then go through built and merged again. hx verifies it afresh.
+
 - If it has a `jira_url`, the JIRA key (`PROJ-1234`) is the whole value when it is a bare key, else the key right after `/browse/`, without any `?…` query. With no key, work as if there were no `jira_url`.
 - Otherwise work from the trk sections and criteria.
 
@@ -39,9 +41,9 @@ You are already in the work item's own worktree (`claude -w`). Where `ticket-dep
 
 ## 3. Gates
 
-Follow the stages `framed → specd → built → merged → verified`. `trk advance` moves one stage, and it names what is missing when it refuses.
+Follow the stages `framed → specd → built → merged`. Verified is not yours. `trk advance` moves one stage, and it names what is missing when it refuses.
 
-This machine may have its own steps for some stages: `${XDG_CONFIG_HOME:-$HOME/.config}/hx/hx-work.md`. If that file exists, read it before you start. Where it gives steps for a stage (for example, a toolkit skill to call when the root has a JIRA key), follow them for that stage in place of the row below; do not restate the steps of a skill it names. The trk column still applies: its gates decide whether the root moves on, whoever does the work. If the file names a skill that is not installed, or gives no steps for a stage, use the row below.
+This machine may have its own steps for some stages: `${XDG_CONFIG_HOME:-$HOME/.config}/hx/hx-work.md`. If that file exists, read it before you start. Where it gives steps for a stage (for example, a toolkit skill to call when the root has a JIRA key), follow them for that stage in place of the row below; do not restate the steps of a skill it names. The trk column still applies: its gates decide whether the root moves on, whoever does the work. If the file names a skill that is not installed, or gives no steps for a stage, use the row below. Steps it gives for Verified are not yours: the verify session does that stage.
 
 Otherwise do the work yourself. Each row is what you do at that stage so that its gate lets you into the next one:
 
@@ -50,7 +52,7 @@ Otherwise do the work yourself. Each row is what you do at that stage so that it
 | framed | Read the code the root touches. Write the problem, the approach, the plan and the acceptance criteria into the root's sections. Ask (section 4) if the approach is a real choice | `trk advance "$HX_ROOT" --judgment "<why it is complete>"` (into specd) |
 | specd | Implement on the worktree branch, test-first, until the tests pass; open a pull request if the repo uses them | The `pr` and passing `test-run` evidence at the head, `trk blast-radius`, then `trk advance` (into built) |
 | built | Get any review the blast radius needs, then merge the way the repo merges | The `merge` evidence, then `trk advance` (into merged) |
-| merged | Check each live criterion against the merged code | One passing verified run per criterion, the `resolution` section, then `trk advance "$HX_ROOT" --outcome "<one sentence>"` (into verified; this closes the root) |
+| merged | Stop building. Write what landed, at which sha, and how to check each criterion into the `resolution` section and a handoff. Record no verified rows: trk does not count a builder's own | `trk claim release "$HX_ROOT" --as worker --session "$TRK_SESSION"`, then end your turn. hx starts the verify session |
 
 A root that changes no repo (an investigation, a decision) records `trk evidence add "$HX_ROOT" --kind pr --gate built --ref none --sha "$(git rev-parse HEAD)" --note "<why no change>"` at specd and, once built, runs `trk skip "$HX_ROOT" merged --reason "<why>"` in place of the merge row.
 
@@ -83,9 +85,9 @@ hx also wakes this pane when someone comments on a page of your root or its item
 ## 5. Scope
 
 - You never start other Claude sessions. If the work needs child items worked in parallel, open an `engineering` ask that proposes the split, and wait. Orchestrator Spaces arrive in slice 3b.
-- Stay on this root, and never create items under the root: an open child stops the final `trk advance`. Write other problems you find into your handoff, or into the `resolution` section as follow-ups.
+- Stay on this root, and never create items under the root: an open child stops the verify session's final `trk advance`. Write other problems you find into your handoff, or into the `resolution` section as follow-ups.
 - Before a long pause, or when your context gets large, write a handoff: `trk handoff add "$HX_ROOT" ...`. The next session reads it first.
 
 ## 6. Done
 
-The final `trk advance --outcome` closes the root, and that ends your claim. Say in one line what landed, with its commit sha. hx closes the Space 10 minutes after the root closes and this pane is idle. You do nothing more.
+Releasing the root at merged ends your part. Say in one line what landed, with its commit sha. If the verify session finds a criterion failing, it sends the root back to built, and hx starts a fresh solo session to fix it. hx closes the Space 10 minutes after the root closes and its panes are idle. You do nothing more.

@@ -61,6 +61,6 @@ def hold_notice() -> bool:
         return False
 
 
-def skill() -> str:
-    """The command that starts the hx-work skill: plugin skills are named after their plugin."""
-    return "/hx:hx-work" if installed() else "/hx-work"
+def skill(name: str = "hx-work") -> str:
+    """The command that starts an hx skill: plugin skills are named after their plugin."""
+    return f"/hx:{name}" if installed() else f"/{name}"

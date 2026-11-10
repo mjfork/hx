@@ -90,8 +90,9 @@ def test_a_failed_sidebar_setup_warns_and_the_install_goes_on(box):
 def test_install_puts_everything_in_place(box):
     out = box()
     assert f"uv tool install --editable {REPO}" in box.calls()
-    skill = box.home / ".claude/skills/hx-work"
-    assert skill.is_symlink() and skill.resolve() == (REPO / "claude/skills/hx-work").resolve()
+    for name in ("hx-work", "hx-verify"):
+        skill = box.home / ".claude/skills" / name
+        assert skill.is_symlink() and skill.resolve() == (REPO / "claude/skills" / name).resolve()
     cfg = (box.home / ".config/hx/config.toml").read_text()
     assert '[humans.alice]\nchannels = ["console", "queue"]' in cfg
     unit = (box.home / ".config/systemd/user/hx.service").read_text()

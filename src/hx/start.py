@@ -84,7 +84,8 @@ def _jira_key(url: str) -> str | None:
     return m.group(1) if m else None
 
 
-def _checkout(repos: list[str]) -> str | None:
+def checkout(repos: list[str]) -> str | None:
+    """The first of an item's repos that is a git checkout on this machine."""
     for r in repos:
         path = os.path.expanduser(r)
         if os.path.exists(os.path.join(path, ".git")):
@@ -109,7 +110,7 @@ def start(trk: Trk, herdr, state_path: Path, cfg: Config, root: str, now: float 
         raise StartError(f"{root} is a {what}: a solo session works only a self-contained work item "
                          "through the gates")
     role = "solo"
-    repo = _checkout(it.get("repos") or [])
+    repo = checkout(it.get("repos") or [])
     if repo is None:
         raise StartError(f"{root} names no repo checkout; add one with `trk edit {root} --add-repo <path>`")
     model = cfg.models[role] if model is None else model

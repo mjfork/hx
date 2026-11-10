@@ -1,9 +1,10 @@
-from hx.config import Config, MODEL, COMMANDS
+from hx.config import Config, MODEL, _default_commands
 from hx.herdr import Pane, Workspace
-from hx.spaces import Close, MapRow, Note, Release, Report, Snapshot, decide
+from hx.spaces import CLAIM_WAIT_S, Close, Launch, MapRow, Note, Release, Report, Snapshot, decide, iso
 from hx.state import State
 
-CFG = Config({"michael": ["console"]}, {"orchestrator": MODEL, "worker": MODEL, "solo": MODEL}, COMMANDS, 600)
+CFG = Config({"michael": ["console"]}, {"orchestrator": MODEL, "worker": MODEL, "solo": MODEL, "verify": MODEL},
+             _default_commands(), 600)
 T = 1_000_000.0
 
 
@@ -229,3 +230,113 @@ def test_launch_values_stay_with_the_launched_session():
     p2 = decide(snap([claim("tr-r", "s-other")], [ROOT], panes=[other]), st, CFG)
     row = next(e.row for e in p2.effects if isinstance(e, MapRow) and e.session == "s-other")
     assert (row["parent"], row["effort"], row["reason"]) == (None, None, None) and row["model"] == MODEL
+
+
+# UP-0044: an agent never verifies its own work. A solo root merged and released gets a fresh verify session.
+
+SOLO = item("tr-s", depth=0, stage="merged")
+P_SOLO = Pane("w1:p1", "w1", "s-solo", "idle", "/", "w1:t1")
+
+
+def rounds(claims=(), it=SOLO, role="solo", done=(), claimed_at=T - 10, panes=(P_SOLO,), now=T):
+    """One pass. Each done round was started at T - 100; a session last claimed the root at `claimed_at`."""
+    b = hx_binding(role=role, orchestrator="s-solo", **({"claimed_at": claimed_at} if claimed_at else {}))
+    st = State(bindings={"tr-s": b}, done={k: iso(T - 100) for k in done})
+    plan = decide(snap(claims, [it], panes=list(panes), workspaces=[Workspace("w1", "tr-s Thing")], now=now), st, CFG)
+    return [e for e in plan.effects if isinstance(e, (Launch, Note))]
+
+
+def verifies(**kw):
+    return [e for e in rounds(**kw) if isinstance(e, Launch) and e.tab == "verify"]
+
+
+def test_a_merged_solo_root_with_no_claim_gets_a_fresh_verify_session():
+    [v] = verifies()
+    assert (v.key, v.root, v.workspace, v.tab) == ("verify:tr-s:o:1", "tr-s", "w1", "verify")
+    assert v.env == {"HX_ROLE": "verify", "HX_ROOT": "tr-s"}
+    assert "-w tr-s-verify1" in v.command and v.command.endswith(" tr-s'") and "hx-verify" in v.command
+
+
+def test_no_verify_session_while_the_root_is_claimed():
+    assert verifies(claims=[claim("tr-s", "s-solo")]) == []
+
+
+def test_no_verify_session_before_merged_or_after_close():
+    assert verifies(it=dict(SOLO, stage="built")) == []
+    assert verifies(it=dict(SOLO, stage="verified", status="closed")) == []
+
+
+def test_only_a_solo_space_gets_a_verify_session():
+    assert verifies(role="orchestrator") == []
+
+
+def test_the_verify_session_starts_once():
+    assert verifies(done=["verify:tr-s:o:1"]) == []
+
+
+def test_a_root_the_verify_session_sent_back_gets_a_fresh_solo_session():
+    [r] = rounds(it=dict(SOLO, stage="built"), done=["verify:tr-s:o:1"])
+    assert (r.key, r.tab) == ("rebuild:tr-s:o:1", "rebuild")
+    assert r.env == {"HX_ROLE": "solo", "HX_ROOT": "tr-s", "HX_REBUILD": "1"}
+    assert "-w tr-s-fix1" in r.command and "hx-work" in r.command
+
+
+def test_no_rebuild_while_someone_claims_it_or_before_any_verify():
+    assert rounds(claims=[claim("tr-s", "s-v")], it=dict(SOLO, stage="built"), done=["verify:tr-s:o:1"]) == []
+    assert rounds(it=dict(SOLO, stage="built")) == []                  # never verified: the solo is still on it
+
+
+def test_merged_again_after_a_rebuild_gets_a_second_fresh_verify():
+    [v] = verifies(done=["verify:tr-s:o:1", "rebuild:tr-s:o:1"])
+    assert v.key == "verify:tr-s:o:2" and "-w tr-s-verify2" in v.command
+
+
+def test_two_failed_verifications_stop_and_report_once():
+    sent_back = dict(SOLO, stage="built")
+    done = ["verify:tr-s:o:1", "rebuild:tr-s:o:1", "verify:tr-s:o:2"]
+    [n] = rounds(it=sent_back, done=done)
+    assert isinstance(n, Note) and n.key == "stuck:tr-s:o"
+    assert n.text == "STUCK  tr-s  failed 2 fresh verifications; it waits at built for a person: trk show tr-s"
+    assert rounds(it=sent_back, done=done + ["stuck:tr-s:o"]) == []
+
+
+def test_a_root_merged_before_any_session_claimed_it_waits_for_one():
+    """`hx start` on a root already at merged: the solo has not claimed it yet, so no verifier races it."""
+    assert verifies(claimed_at=None) == []
+
+
+def test_a_claim_records_when_and_releasing_then_starts_the_round():
+    st = State(bindings={"tr-s": hx_binding(role="solo", orchestrator="s-solo")})
+    ws = [Workspace("w1", "tr-s Thing")]
+    p1 = decide(snap([claim("tr-s", "s-solo")], [SOLO], panes=[P_SOLO], workspaces=ws), st, CFG)
+    assert p1.bindings["tr-s"]["claimed_at"] == T and not [e for e in p1.effects if isinstance(e, Launch)]
+    st.bindings = p1.bindings
+    p2 = decide(snap([], [SOLO], panes=[P_SOLO], workspaces=ws, now=T + 1), st, CFG)
+    assert [e.tab for e in p2.effects if isinstance(e, Launch)] == ["verify"]
+
+
+def test_no_round_starts_while_a_pane_in_the_space_is_busy():
+    assert verifies(panes=(Pane("w1:p1", "w1", "s-solo", "working", "/", "w1:t1"),)) == []
+
+
+def test_no_second_round_until_the_started_session_claims():
+    sent_back = dict(SOLO, stage="built")
+    assert rounds(it=sent_back, done=["verify:tr-s:o:1"], claimed_at=T - 200) == []      # the verifier never claimed
+    assert [e.tab for e in rounds(it=sent_back, done=["verify:tr-s:o:1"], claimed_at=T - 50)] == ["rebuild"]
+
+
+def test_a_started_session_that_never_claims_is_reported_once():
+    later = T - 100 + CLAIM_WAIT_S
+    [n] = rounds(done=["verify:tr-s:o:1"], claimed_at=T - 200, now=later)
+    assert isinstance(n, Note) and n.key == "unclaimed:verify:tr-s:o:1"
+    assert n.text.startswith("NOT CLAIMED  tr-s  the verify session hx started at ")
+    assert rounds(done=["verify:tr-s:o:1", "unclaimed:verify:tr-s:o:1"], claimed_at=T - 200, now=later) == []
+    assert rounds(done=["verify:tr-s:o:1"], claimed_at=T - 200, now=later - 1) == []         # not yet
+
+
+def test_a_round_whose_session_claimed_and_left_without_moving_the_stage_is_reported_once():
+    [n] = rounds(done=["verify:tr-s:o:1"], claimed_at=T - 50)                     # the verifier left it at merged
+    assert isinstance(n, Note) and n.key == "left:verify:tr-s:o:1" and n.text.startswith("LEFT  tr-s  the verify session")
+    assert rounds(done=["verify:tr-s:o:1", "left:verify:tr-s:o:1"], claimed_at=T - 50) == []
+    [m] = rounds(it=dict(SOLO, stage="built"), done=["verify:tr-s:o:1", "rebuild:tr-s:o:1"], claimed_at=T - 50)
+    assert m.key == "left:rebuild:tr-s:o:1"                                           # a rebuild that never merged

@@ -110,6 +110,21 @@ class Herdr:
             args += ["--env", f"{k}={v}"]
         return parse_created(json.loads(self._run(*args)))
 
+    def create_tab(self, workspace_id: str, label: str, cwd: str, env: dict[str, str]) -> Created:
+        """A new tab in a workspace, and its one pane (herdr's reply names only the tab)."""
+        args = ["tab", "create", "--workspace", workspace_id, "--no-focus", "--label", label, "--cwd", cwd]
+        for k, v in env.items():
+            args += ["--env", f"{k}={v}"]
+        tab = json.loads(self._run(*args))["result"]["tab"]["tab_id"]
+        pane = next((p.pane_id for p in self.panes() if p.tab_id == tab), None)
+        if pane is None:
+            self.close_tab(tab)
+            raise HerdrError(f"tab {tab} was created with no pane")
+        return Created(workspace_id, tab, pane)
+
+    def close_tab(self, tab_id: str) -> None:
+        self._run("tab", "close", tab_id)
+
     def rename_tab(self, tab_id: str, label: str) -> None:
         self._run("tab", "rename", tab_id, label)
 
