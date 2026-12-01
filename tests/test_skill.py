@@ -60,6 +60,12 @@ def test_hx_work_answers_page_comments_through_trk():
         assert must in body, must
 
 
+def test_hx_work_names_the_lock_that_keeps_a_tree():
+    """UP-0014 (d)."""
+    body = SKILL.read_text()
+    assert 'git worktree lock --reason "<why>" <tree>' in body and "git worktree unlock <tree>" in body
+
+
 VERIFY = Path(__file__).parent.parent / "claude/skills/hx-verify/SKILL.md"
 
 

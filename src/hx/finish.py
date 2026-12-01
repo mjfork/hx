@@ -8,9 +8,13 @@ fetch, no default branch, no gh) keeps the tree. A tree is also kept, and report
 uncommitted changes, untracked files outside tmp/, commits on no remote, a live pane in it, a lock
 that is not stale (a lock whose reason names a pid that is not running on this host is cleared), belongs
 to another repo, its session's pane now runs another session, its archive would pass MAX_BYTES, or no
-trk item records it with this session. A side tree (`hx tree open`, trees.py) is finished the same way when the
-session that opened it leaves; its record is hx's own, so no trk record is cleared. One tree is finished per pass, so the pass is never held for long.
-`hx finish --tree <path>` finishes one tree on request, under the same rules, from inside it.
+trk item records it with this session. A tree whose trk item is not closed is kept too ("item still open"): work
+on an open item often moves to another session (worker, auditor, worker again), so the recording session leaving
+does not mean the tree is done; it is reported once, and finished by hand or with `hx finish --tree` after. A side tree (`hx tree open`, trees.py) is finished the same way when the
+session that opened it leaves, whatever its item's state: it is a detached check at one sha for the session that
+opened it (the next check opens its own), and its record is hx's own, so no trk record is cleared. One tree is finished per pass, so the pass is never held for long.
+`hx finish --tree <path>` finishes one tree on request, under the same rules, from inside it, but for the live-pane
+and open-item ones: its caller says the work in it is done.
 """
 import json
 import os
@@ -48,6 +52,7 @@ class Tree:
     repo: str
     archive: str          # the expanded destination
     side: bool = False    # a side tree (trees.py): recorded by hx, not trk
+    open: bool = False    # its trk item is not closed (a status trk did not give counts as open)
 
 
 def _git(*args: str, cwd: str) -> str:
@@ -350,6 +355,7 @@ def one(trk, path: str, now: float, merged=None) -> tuple[bool, str]:
 
 
 OTHER = "other"     # _tree: a record exists, by another session
+OPEN = "item still open"
 
 
 def _tree(trk, path: str, session: str, side: dict | None = None):
@@ -367,7 +373,7 @@ def _tree(trk, path: str, session: str, side: dict | None = None):
     if wt.get("session") != session:
         return OTHER
     return Tree(w["tree"], row["id"], wt.get("branch"), wt.get("repo") or path,
-                expand(row.get("effective_archive"), w["tree"]))
+                expand(row.get("effective_archive"), w["tree"]), open=row.get("status") != "closed")
 
 
 def run(state, trk, panes, mode: str, now: float, merged=None) -> tuple[list[str], list[str]]:
@@ -414,6 +420,8 @@ def run(state, trk, panes, mode: str, now: float, merged=None) -> tuple[list[str
                     pane = by_pane.get(cand.get("pane"))
                     if pane is not None and pane.session:
                         raise Keep(f"its pane {pane.pane_id} now runs session {pane.session}")
+                    if t.open:
+                        raise Keep(OPEN)
                     files, rec = plan(t, live_dirs, merged)
                     if mode == "report":
                         unlock = (f"clear the lock of pid {rec['stale_pid']} (not running), "
@@ -426,7 +434,9 @@ def run(state, trk, panes, mode: str, now: float, merged=None) -> tuple[list[str
                         lines.append(f"FINISHED  {t.path}  {t.item}: {finish(t, files, rec, trk, merged, now)}")
                         state.trees.pop(t.path, None)
                 except Keep as k:
-                    lines.append(f"KEPT  {t.path}  {t.item}: {k}; finish it by hand")
+                    after = (f"; once the work is done, run hx finish --tree {t.path}" if str(k) == OPEN
+                             else "; finish it by hand")
+                    lines.append(f"KEPT  {t.path}  {t.item}: {k}{after}")
                 state.done[key] = _iso(now)
             except (TrkError, RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as e:
                 errors.append(f"{path}: {type(e).__name__}: {e}")

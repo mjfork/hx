@@ -359,7 +359,7 @@ The installer says whether it found the file. It never writes or changes it.
 | `hx reconcile [--dry-run]` | one pass now. With `--dry-run`, print the actions and take none |
 | `hx start <tr-id> [--dry-run] [--model M] [--effort E] [--reason TEXT]` | open a Space for a self-contained work item and start its solo session. `--effort` is one of low, medium (default), high, xhigh, max |
 | `hx tree open <tr-id> --purpose verify\|judge\|probe [--at REF] [--repo DIR] [--path DIR] [--session S]` | open a side tree for an item: a detached worktree of the repo (default `.`) at `REF` (default origin's default branch, fetched now), at `~/work/trees/<repo>/<tr-id>-<purpose>` unless `--path` says otherwise. It is recorded in hx's state against the item and the session (default `$TRK_SESSION`), and finished like the item's own tree when that session leaves herdr ([Finishing worktrees](#finishing-worktrees)). It prints the path, so `cd "$(hx tree open …)"` works |
-| `hx finish --tree <path>` | finish one linked worktree now, by the rules of [Finishing worktrees](#finishing-worktrees) except the live-pane one, so a worker can run it on its own tree without leaving it: it is removed only when merged, clean and pushed. Prints `FINISHED <tree> [<item>]: …` (exit 0) or `KEPT <tree>: <why>` (exit 1). It needs no trk record; when one exists it uses its archive path and clears it. It acts whatever `[worktrees] finish` says |
+| `hx finish --tree <path>` | finish one linked worktree now, by the rules of [Finishing worktrees](#finishing-worktrees) except the live-pane and open-item ones (the caller says the work in it is done), so a worker can run it on its own tree without leaving it: it is removed only when merged, clean and pushed. Prints `FINISHED <tree> [<item>]: …` (exit 0) or `KEPT <tree>: <why>` (exit 1). It needs no trk record; when one exists it uses its archive path and clears it. It acts whatever `[worktrees] finish` says |
 | `hx hold --reason TEXT [--until 2h\|ISO-time] [--by WHO] [--if-free \| --replace ID]` | hold the whole machine: launchers (`hx start` among them) refuse to start sessions, and each session hears it at its next prompt ([Holds](#holds)). For a script that holds on its own: `--if-free` holds only when no hold is live (an expired one counts as free, an unreadable file does not), `--replace ID` only when the file holds that id; either exits 4 and changes nothing otherwise. Each check and write is one step under hx's lock: never hold `hold.json.lock` yourself around separate hx calls |
 | `hx resume [--id ID]` | end the hold; each session that heard it hears RESUME once. `--id` ends it only if it is that hold (exit 4 otherwise), so a script ends only its own |
 | `hx send --pane P [--pane P2 ...] [--wait 45] TEXT` | type one line into panes by the watcher's rule: each pane gets it once its input box has been empty for 30 s; a draft, a box hx cannot see, or no quiet window within `--wait` is refused. Exit 1 if any pane was refused |
@@ -422,14 +422,19 @@ tree had it checked out, all its commits are on a remote and its tip is a merged
 list --head`); and runs `trk worktree clear`. Merged means that after a `git fetch`, the tree's HEAD has no commit missing from its
 remote's default branch, or that a merged PR's head is at the tree's HEAD or after it (a squash merge). Any doubt (the
 fetch fails, no default branch is known, `gh` cannot answer) counts as not merged. It keeps the tree, and writes `KEPT
-<tree> <item>: <why>` to the inbox, when the tree is not merged, has uncommitted changes, untracked files outside `tmp/`,
+<tree> <item>: <why>` to the inbox, when its trk item is not closed (`item still open`: work on an open item moves
+between sessions, so the recording session leaving does not end it; a status trk does not give counts as open), the
+tree is not merged, has uncommitted changes, untracked files outside `tmp/`,
 commits on no remote, a live pane in it, a lock that still holds, another repo, an archive over 500 MB, or no trk record, or when
-the session's pane now runs another session. Each finish writes `FINISHED <tree> <item>: …`. hx
+the session's pane now runs another session. Each tree is reported once; a kept tree is finished by hand or with `hx
+finish --tree`. To keep a tree whatever its item's state (one held for an audit or a judgment), lock it: `git worktree
+lock --reason "<why>" <tree>`, and `git worktree unlock <tree>` when it may go. Each finish writes `FINISHED <tree> <item>: …`. hx
 finishes one tree per pass and never deletes an archive. A lock whose reason names a pid (`git worktree lock --reason`,
 as Claude Code writes it: `(pid 123 …)`) that is not running on this host is stale: hx clears it at the remove. A lock
 with a running pid, or with no pid, keeps the tree. A worker can finish its own tree from inside it with `hx finish
 --tree .` (below). A side tree a driver opened with `hx tree open` (to verify, judge or probe beside the item's own
-tree) is finished by the same rules when the session that opened it leaves. Its record is hx's own (trk keeps one tree
+tree) is finished by the same rules when the session that opened it leaves, whatever its item's state: it is one
+check at one commit, and the next check opens its own. Its record is hx's own (trk keeps one tree
 per item), so the item's trk record is left alone. A tree no one recorded is never removed, only reported. Set `[worktrees] finish = "report"` to see
 the plan without the changes; a tree once reported or kept is not looked at again.
 

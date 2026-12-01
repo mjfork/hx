@@ -55,6 +55,7 @@ def wt(tmp_path, sh, trk_home):
     prog = sh("new", "program", "P", "--criterion", "c")["item"]["id"]
     sh("edit", prog, "--archive", str(tmp_path / "arch" / "<tree>-tmp.tgz"))
     sh("worktree", "set", prog, "--path", str(tree), "--session", "s1")
+    sh("close", prog, "--resolution", "wont-do", "--outcome", "x")    # a closed item; reopen() for open work
     return {"repo": repo, "tree": tree, "item": prog, "archive": tmp_path / "arch" / "a-tmp.tgz",
             "trk": Trk(home=str(trk_home))}
 
@@ -195,6 +196,7 @@ def test_one_tree_is_finished_per_pass(wt, sh):
     git("push", "-q", "origin", "feat2", cwd=b)
     other = sh("new", "program", "P2", "--criterion", "c")["item"]["id"]
     sh("worktree", "set", other, "--path", str(b), "--session", "s2")
+    sh("close", other, "--resolution", "wont-do", "--outcome", "x")
     s = gone(wt)
     s.finish["s2"] = {"paths": [str(b)], "since": NOW}
     finish.run(s, wt["trk"], [], "act", LATER, merged=never)
@@ -635,3 +637,62 @@ def test_a_side_tree_at_a_pr_branch_counts_a_squash_merge_of_it(wt, tmp_path):
     lines, _ = finish.run(leave(sp), wt["trk"], [], "act", LATER, merged=lambda r, b: head if b == "feat" else None)
     assert not path.exists() and any(x.startswith(f"FINISHED  {path}") for x in lines)
     assert "feat" in git("branch", "--list", "feat", cwd=wt["repo"])     # a side tree never deletes a branch
+
+
+def reopen(wt, sh):
+    """The tree's newest record becomes an open item's, made by the same session."""
+    item = sh("new", "program", "Open", "--criterion", "c")["item"]["id"]
+    sh("worktree", "set", item, "--path", str(wt["tree"]), "--session", "s1")
+    wt["item"] = item
+
+
+def test_the_tree_of_an_open_item_is_kept_once_its_recording_session_left(wt, sh):
+    """UP-0014 (a): open work moves between sessions, so the recorder leaving does not end it."""
+    reopen(wt, sh)
+    s = gone(wt)
+    lines, errors = finish.run(s, wt["trk"], [], "act", LATER, merged=lambda r, b: tip(wt))
+    assert errors == [] and wt["tree"].exists() and not wt["archive"].exists()
+    assert lines == [f"KEPT  {wt['tree']}  {wt['item']}: item still open; once the work is done, "
+                     f"run hx finish --tree {wt['tree']}"]
+    assert sh("show", wt["item"])["item"]["worktree"] is not None          # the trk record stays too
+    assert s.finish == {}                                                   # reported once
+    assert finish.run(s, wt["trk"], [], "act", LATER + 60, merged=lambda r, b: tip(wt)) == ([], [])
+
+
+def test_the_tree_of_a_closed_item_is_still_finished(wt):
+    """UP-0014 (b)."""
+    lines, _ = finish.run(gone(wt), wt["trk"], [], "act", LATER, merged=never)
+    assert lines[0].startswith(f"FINISHED  {wt['tree']}  {wt['item']}") and not wt["tree"].exists()
+
+
+def test_a_locked_tree_of_a_closed_item_is_kept(wt):
+    """UP-0014 (c): the lock is the keep signal the skill names, whatever the item's state."""
+    git("worktree", "lock", "--reason", "kept for the audit", str(wt["tree"]), cwd=wt["repo"])
+    lines, _ = finish.run(gone(wt), wt["trk"], [], "act", LATER, merged=never)
+    assert lines == [f"KEPT  {wt['tree']}  {wt['item']}: it is locked (kept for the audit); finish it by hand"]
+    assert wt["tree"].exists()
+
+
+def test_report_mode_says_an_open_items_tree_would_be_kept(wt, sh):
+    reopen(wt, sh)
+    lines, _ = finish.run(gone(wt), wt["trk"], [], "report", LATER, merged=never)
+    assert "item still open" in lines[0] and wt["tree"].exists()
+
+
+def test_an_item_whose_state_trk_cannot_give_keeps_the_tree(wt, monkeypatch):
+    """UP-0014: no status is never read as closed."""
+    real = wt["trk"].where
+    def where(path):
+        w = real(path)
+        w["items"][0].pop("status")
+        return w
+    monkeypatch.setattr(wt["trk"], "where", where)
+    lines, _ = finish.run(gone(wt), wt["trk"], [], "act", LATER, merged=never)
+    assert "item still open" in lines[0] and wt["tree"].exists()
+
+
+def test_finish_tree_finishes_an_open_items_tree_on_request(wt, sh):
+    """`hx finish --tree` is the caller saying the work is done: the open-item rule is the watcher's."""
+    reopen(wt, sh)
+    ok, line = finish.one(wt["trk"], str(wt["tree"]), LATER, merged=never)
+    assert ok and line.startswith("FINISHED") and not wt["tree"].exists()

@@ -1,6 +1,6 @@
 {
   "name": "hx",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "The hx-work skill a solo session runs, and hx's hooks: the machine-wide hold told at each session start and prompt (never by waking an idle session), heavy commands held while memory is short, and a stale checkout named at session start",
   "author": {
     "name": "Michael Fork"
