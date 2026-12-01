@@ -116,7 +116,7 @@ def _parent(show, log):
         try:
             return show(item)["parent"]
         except TrkError as e:
-            log(f"comment: {e}")
+            log(f"parent of {item}: {e}")   # the walk replies and comments share
             return None
     return parent
 
