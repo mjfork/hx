@@ -8,7 +8,7 @@ fetch, no default branch, no gh) keeps the tree. A tree is also kept, and report
 uncommitted changes, untracked files outside tmp/, commits on no remote, a live pane in it, a lock
 that is not stale (a lock whose reason names a pid that is not running on this host is cleared), belongs
 to another repo, its session's pane now runs another session, its archive would pass MAX_BYTES, or no
-trk item records it with this session. A tree whose trk item is not closed is kept too ("item still open"): work
+trk item records it with this session. A tree any of whose trk items (every item that recorded it) is not closed is kept too ("item still open"): work
 on an open item often moves to another session (worker, auditor, worker again), so the recording session leaving
 does not mean the tree is done; it is reported once, and finished by hand or with `hx finish --tree` after. A side tree (`hx tree open`, trees.py) is finished the same way when the
 session that opened it leaves, whatever its item's state: it is a detached check at one sha for the session that
@@ -52,7 +52,7 @@ class Tree:
     repo: str
     archive: str          # the expanded destination
     side: bool = False    # a side tree (trees.py): recorded by hx, not trk
-    open: bool = False    # its trk item is not closed (a status trk did not give counts as open)
+    open: bool = False    # an item that recorded it is not closed (a status trk did not give counts as open)
 
 
 def _git(*args: str, cwd: str) -> str:
@@ -373,7 +373,8 @@ def _tree(trk, path: str, session: str, side: dict | None = None):
     if wt.get("session") != session:
         return OTHER
     return Tree(w["tree"], row["id"], wt.get("branch"), wt.get("repo") or path,
-                expand(row.get("effective_archive"), w["tree"]), open=row.get("status") != "closed")
+                expand(row.get("effective_archive"), w["tree"]),
+                open=any(r.get("status") != "closed" for r in w["items"]))   # any item that recorded it
 
 
 def run(state, trk, panes, mode: str, now: float, merged=None) -> tuple[list[str], list[str]]:

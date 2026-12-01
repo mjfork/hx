@@ -86,7 +86,7 @@ hx also wakes this pane when someone comments on a page of your root or its item
 
 - You never start other Claude sessions. If the work needs child items worked in parallel, open an `engineering` ask that proposes the split, and wait. Orchestrator Spaces arrive in slice 3b.
 - Stay on this root, and never create items under the root: an open child stops the verify session's final `trk advance`. Write other problems you find into your handoff, or into the `resolution` section as follow-ups.
-- hx finishes a worktree once the session that recorded it has left and its item is closed. To keep a tree past that (for an audit or a judgment that comes next), run `git worktree lock --reason "<why>" <tree>`, and `git worktree unlock <tree>` when it may go.
+- hx finishes a worktree once the session that recorded it has left, every item that recorded it is closed, and its work is merged, clean and pushed. To keep a tree past that (for an audit or a judgment that comes next), run `git worktree lock --reason "<why>" <tree>`, and `git worktree unlock <tree>` when it may go.
 - Before a long pause, or when your context gets large, write a handoff: `trk handoff add "$HX_ROOT" ...`. The next session reads it first.
 
 ## 6. Done

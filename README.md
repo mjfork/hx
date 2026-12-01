@@ -422,7 +422,7 @@ tree had it checked out, all its commits are on a remote and its tip is a merged
 list --head`); and runs `trk worktree clear`. Merged means that after a `git fetch`, the tree's HEAD has no commit missing from its
 remote's default branch, or that a merged PR's head is at the tree's HEAD or after it (a squash merge). Any doubt (the
 fetch fails, no default branch is known, `gh` cannot answer) counts as not merged. It keeps the tree, and writes `KEPT
-<tree> <item>: <why>` to the inbox, when its trk item is not closed (`item still open`: work on an open item moves
+<tree> <item>: <why>` to the inbox, when a trk item that recorded it is not closed (`item still open`: work on an open item moves
 between sessions, so the recording session leaving does not end it; a status trk does not give counts as open), the
 tree is not merged, has uncommitted changes, untracked files outside `tmp/`,
 commits on no remote, a live pane in it, a lock that still holds, another repo, an archive over 500 MB, or no trk record, or when

@@ -696,3 +696,16 @@ def test_finish_tree_finishes_an_open_items_tree_on_request(wt, sh):
     reopen(wt, sh)
     ok, line = finish.one(wt["trk"], str(wt["tree"]), LATER, merged=never)
     assert ok and line.startswith("FINISHED") and not wt["tree"].exists()
+
+
+def test_an_older_open_item_keeps_the_tree_a_newer_closed_item_recorded(wt, sh):
+    """Verifier: a root's tree later recorded on a child ticket that closed is still the open root's."""
+    root = sh("new", "program", "Root", "--criterion", "c")["item"]["id"]
+    sh("worktree", "set", root, "--path", str(wt["tree"]), "--session", "s0")
+    child = sh("new", "program", "Child", "--criterion", "c")["item"]["id"]
+    sh("worktree", "set", child, "--path", str(wt["tree"]), "--session", "s1")
+    sh("close", child, "--resolution", "wont-do", "--outcome", "x")
+    rows = wt["trk"].where(str(wt["tree"]))["items"]
+    assert [r["id"] for r in rows][:2] == [child, root] and rows[1]["status"] != "closed"   # the order under test
+    lines, _ = finish.run(gone(wt), wt["trk"], [], "act", LATER, merged=never)
+    assert lines[0].startswith(f"KEPT  {wt['tree']}  {child}: item still open") and wt["tree"].exists()
